@@ -170,5 +170,7 @@ are *not* `DagBuildError` because they're API misuse rather than mathematical in
 
 ```bash
 cd vmath
-uv sync && uv run pytest && uv run ruff check . && uv run mypy .
+uv run pytest && uv run ruff check . && uv run mypy .
 ```
+
+Run `uv sync` from the repository root. Inside a member directory it installs only that member.

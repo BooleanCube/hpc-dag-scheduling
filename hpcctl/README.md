@@ -55,64 +55,17 @@ healthy quiet job), and every file the engine wrote, into local `./results/<job 
 (git-ignored). Healthy stdout ends with `ENGINE_OK ranks=<N> …` with ranks across multiple
 hostnames; a rank-0-only run means an MPI stack mismatch.
 
-## One-time AWS setup
+## Setup and configuration
 
-Everything only you can do, in order. (All done on this machine already — kept for a fresh box.)
+Installation, AWS access, and filling in `.env` are one procedure, documented once in the root
+README: [Setup](../README.md#2-setup). The committed [`.env.example`](.env.example) documents every
+variable. Three rules worth repeating:
 
-1. **AWS CLI v2 + credentials:**
-
-   ```bash
-   curl -sSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
-   unzip -q /tmp/awscliv2.zip -d /tmp && sudo /tmp/aws/install
-   aws configure                  # keys for an IAM user; AdministratorAccess is the
-   aws sts get-caller-identity    # pragmatic choice for a personal research account
-   ```
-
-2. **An ed25519 EC2 key pair** (Ubuntu 24.04 AMIs reject RSA, and AWS creates RSA by default):
-
-   ```bash
-   aws ec2 create-key-pair --key-name hpc-dag-key-ed25519 --key-type ed25519 \
-     --query KeyMaterial --output text > ~/.ssh/hpc-dag-key-ed25519.pem
-   chmod 400 ~/.ssh/hpc-dag-key-ed25519.pem
-   ```
-
-3. **A subnet with public IPs** (any default-VPC subnet):
-
-   ```bash
-   aws ec2 describe-subnets \
-     --query 'Subnets[?MapPublicIpOnLaunch].[SubnetId,AvailabilityZone]' --output table
-   ```
-
-4. **An S3 bucket** for the bootstrap script: `aws s3 mb s3://<globally-unique-name>`
-
-5. **The ParallelCluster CLI**, inside the workspace venv (from the repo root):
-   `uv pip install aws-parallelcluster`
-
-6. **Engine build tooling** (see [`engine/README.md`](../engine/README.md)) — `deploy`
-   compiles the engine automatically before every sync (`--no-build` to skip), but the
-   compiler and MPI it needs come from the same bootstrap script cluster nodes run:
-
-   ```bash
-   bash hpcctl/src/hpcctl/bootstrap/install_engine_deps.sh
-   ```
-
-## Configuration
-
-`cp hpcctl/.env.example hpcctl/.env`, fill in three values, then `set -a && . hpcctl/.env && set +a`. hpcctl
-never auto-loads `.env` — a tool that spends money should not read hidden config. The
-committed [`.env.example`](.env.example) documents every variable; the ones you must set:
-
-| Variable | What |
-| -------- | ---- |
-| `HPCCTL_KEY_NAME` | The EC2 key pair *name* from step 2 (and `HPCCTL_SSH_KEY_PATH` to its `.pem`) |
-| `HPCCTL_HEAD_SUBNET_ID` | The subnet from step 3 |
-| `HPCCTL_BOOTSTRAP_BUCKET` | The bucket from step 4 |
-
-Leave `HPCCTL_HEAD_NODE_HOST` unset (auto-discovered; setting it pins the address). Keep
-`HPCCTL_OS` matched to the OS you build the engine on — a newer-glibc binary won't run on an
-older cluster. Everything else has sensible defaults: instance types (`t3.medium` head,
-`c5.large` compute), fleet limits (`MIN_NODES=0` so idle compute self-terminates), the 50 GB
-`/shared` volume, and paths.
+- hpcctl never auto-loads `.env`: a tool that spends money should not read hidden config. Source
+  it once per shell.
+- Leave `HPCCTL_HEAD_NODE_HOST` unset. The address is discovered; setting it pins it.
+- Keep `HPCCTL_OS` matched to the OS you build the engine on. A binary built against a newer
+  glibc will not run on an older cluster.
 
 ### Cost (us-east-1, on-demand, defaults)
 
@@ -159,5 +112,7 @@ How the module works, and the decisions that keep it safe to operate:
 
 ```bash
 cd hpcctl   # tool configs live in the member project; the venv is the workspace root's
-uv sync && uv run pytest && uv run ruff check . && uv run ruff format . && uv run mypy .
+uv run pytest && uv run ruff check . && uv run ruff format . && uv run mypy .
 ```
+
+Run `uv sync` from the repository root. Inside a member directory it installs only that member.

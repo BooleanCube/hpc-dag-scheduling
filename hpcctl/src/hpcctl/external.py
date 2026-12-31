@@ -17,7 +17,7 @@ from hpcctl import console
 from hpcctl.errors import ExternalCommandError, ToolMissingError
 
 INSTALL_HINTS: dict[str, str] = {
-    "pcluster": "pip install aws-parallelcluster",
+    "pcluster": "run 'uv sync' from the repository root (installs aws-parallelcluster)",
     "aws": "See https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html",
     "rsync": "apt-get install -y rsync",
     "ssh": "apt-get install -y openssh-client",
