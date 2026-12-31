@@ -1,6 +1,6 @@
 # /workloads — the scheduler benchmark suite
 
-Twenty-eight DAG workloads, written against the [`/frontend`](../frontend/README.md) builder, that
+Thirty-eight DAG workloads, written against the [`/frontend`](../frontend/README.md) builder, that
 exercise the MPI engine's scheduler across graph sizes, tensor sizes, dtypes, and dependency
 shapes. The suite is built to be **fair but unforgiving**: it contains control cases where
 naive policies (round-robin, locality-greedy, FIFO) are *supposed* to win, and adversarial
@@ -24,12 +24,13 @@ so traces, Slurm logs, and `results/<job id>/` artifacts correlate by name.
 
 | Workload | Graph | Tensors | Measures |
 | ---- | ----- | ------- | -------- |
-| `tiny_allops_001` | ~14 nodes | (8,8), (3,) | smoke test: all 7 primitives, mixed dtypes |
+| `tiny_allops_001` | 10 nodes | (8,8), (3,) | smoke test: the 7 original primitives, mixed dtypes |
+| `tiny_allops_002` | 19 nodes | (6,4), (4,4) | smoke test: the 9 primitives added in schema 1.3.0, and `eye` |
 | `micro_chain_001` | 13 nodes | (16,) | serial chain: per-node + MPI overhead floor |
-| `micro_fanout_001` | ~48 nodes | (64,) | fan-out placement, small-message reduction |
-| `wide_uniform_001` | ~160 nodes | (128,128) | uniform independent chains — round-robin's best case |
-| `montecarlo_paths_001` | ~290 nodes | (8192,) | 24 identical paths: the fairness yardstick |
-| `straggler_tail_001` | ~51 nodes | (512,512) | 17 equal tasks: makespan bound is exactly ceil(17/n) |
+| `micro_fanout_001` | 48 nodes | (64,) | fan-out placement, small-message reduction |
+| `wide_uniform_001` | 191 nodes | (128,128) | uniform independent chains — round-robin's best case |
+| `montecarlo_paths_001` | 384 nodes | (8192,) | 24 identical paths: the fairness yardstick |
+| `straggler_tail_001` | 85 nodes | (512,512) | 17 equal tasks: makespan bound is exactly ceil(17/n) |
 
 ### Adversarial traps (each one defeats a specific naive policy)
 
@@ -63,10 +64,31 @@ so traces, Slurm logs, and `results/<job id>/` artifacts correlate by name.
 
 | Workload | Corner | Shape |
 | ---- | ------ | ----- |
-| `xl_dense_chain_001` | few nodes, huge matrices | 9 nodes, (2048,2048), 32 MiB operands |
+| `xl_dense_chain_001` | few nodes, huge matrices | 8 nodes, (2048,2048), 32 MiB operands |
 | `xl_vector_stream_001` | few nodes, huge vectors | 8 bandwidth-bound 16 MiB streams |
-| `xs_swarm_001` | huge graph, tiny data | ~1300 nodes of (4,) vectors |
-| `grand_mixed_001` | everything at once | spine + cloud + wavefront + late series, ~350 nodes |
+| `xs_swarm_001` | huge graph, tiny data | 1399 nodes of (4,) vectors |
+| `grand_mixed_001` | everything at once | spine + cloud + wavefront + late series, 330 nodes |
+
+### Quant workloads
+
+Calculations from quantitative research, split into blocks so that the parallelism is visible in the
+graph. Flops are the sum of the `est_flops` hints: an operation count, not a time.
+
+| Workload | Represents | Structure | Nodes | Est. flops |
+| ---- | ---------- | --------- | ----- | ---------- |
+| `quant_covariance_001` | covariance at four half-lives | shared products, then overlapping reductions of full-size matrices | 192 | 3.5e10 |
+| `quant_xsection_001` | daily cross-sectional regressions | hundreds of independent tiny pipelines, then one gather | 3,335 | 5.9e8 |
+| `quant_signals_001` | a library of formulaic signals | irregular, high fan-out, repeated all-to-all exchanges | 3,452 | 3.7e8 |
+| `quant_ridge_sweep_001` | walk-forward ridge regression | large shared hubs feeding many solves | 915 | 1.3e10 |
+| `quant_cholesky_001` | a tiled mean-variance solve | wide early, narrow late, with a dominant critical path | 607 | 2.3e10 |
+| `quant_montecarlo_var_001` | portfolio loss simulation | one broadcast, wide independent work, one gather and a global sort | 313 | 3.5e10 |
+| `quant_pca_001` | statistical factors | wide phases separated by narrow synchronization points | 324 | 1.0e10 |
+| `quant_kalman_001` | a bank of Kalman filters | long independent chains of tiny tasks | 5,108 | 6.2e7 |
+| `quant_research_day_001` | the whole pipeline, fields to profit | phases with different shapes, ending in a sequential chain | 3,216 | 2.7e8 |
+
+Each of these scripts defines `build(...)`, whose default arguments are the full size, and calls
+`emit(build())` only when run as a script. `frontend/tests/test_quant_workloads.py` uses that to
+build small versions and compare them with independent NumPy calculations.
 
 ## Reading the results
 
@@ -82,6 +104,6 @@ so traces, Slurm logs, and `results/<job id>/` artifacts correlate by name.
 
 ## Conformance
 
-`frontend/tests/test_cases.py` compiles every script exactly the way `hpcctl submit` does and
+`frontend/tests/test_workloads.py` compiles every script exactly the way `hpcctl submit` does and
 validates the output against [`/shared/dag_schema.json`](../shared/dag_schema.json); it also
 pins the suite at ≥ 20 workloads and the `dag_id`-matches-filename convention.

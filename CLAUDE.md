@@ -9,7 +9,7 @@ Nodes are math operations. Edges are data dependencies. **Makespan** is the time
 | Path | What it is |
 |---|---|
 | `frontend/` | Python library that builds, validates and exports DAGs. Never does math |
-| `workloads/` | DAG scripts: controls, scheduler traps, real-world shapes and scale extremes |
+| `workloads/` | DAG scripts: controls, scheduler traps, real-world shapes, scale extremes and quant workloads |
 | `shared/dag_schema.json` | The contract between `frontend` and `engine`. Authoritative list of operations and fields |
 | `engine/` | C++/MPI program that runs a DAG. Schedulers live here. `src/main.cpp` may still be a stand-in |
 | `hpcctl/` | Python CLI that creates the AWS cluster, submits jobs and fetches results |
@@ -42,7 +42,7 @@ Run both test suites after any change to `shared/`, because both sides read the 
 
 ## The core contract
 
-**Only a valid DAG may reach the cluster.** Python catches every logic error. C++ handles only runtime problems: out of memory, MPI failures, malformed JSON, preemption, and NaN or Inf.
+**Only a valid DAG may reach the cluster.** Python catches every logic error. C++ handles only runtime problems: out of memory, MPI failures, malformed JSON, preemption, NaN or Inf, and data-dependent failures: a zero divisor, a negative square root, a matrix that is not positive-definite.
 
 If the engine hits a logic error, that is a `frontend` bug.
 
@@ -61,7 +61,7 @@ If the engine hits a logic error, that is a `frontend` bug.
 - **Primitives and composites.** A primitive is one node and one C++ kernel. A composite is a Python function that expands into primitives and costs no C++ work. **Prefer composites.**
 - **A method or operator is one node. A function may be many.** Exceptions: `a - b` is 2 nodes, and `a ** n` expands.
 - **No broadcasting.** Shapes must match exactly. To spread a column `w` of shape `(N, 1)` across `K` columns, use `w @ InitNode((1, K), seed=..., distribution="ones")`.
-- **Inputs are seeds, not data.** Every input node needs a `seed`, even `zeros` and `ones`. Random inputs in one workload must use different seeds, or their data is identical.
+- **Inputs are seeds, not data.** Every input node needs a `seed`, even `zeros`, `ones` and `eye`. Random inputs in one workload must use different seeds, or their data is identical.
 - **Output is deterministic.** Use `include_timestamp=False` for byte-stable JSON.
 - **`est_flops` counts operations. It is not a time.** It ignores memory bandwidth, cache and dtype.
 - **`sin`, `cos` and `exp` are Taylor series** with no range reduction. They are accurate only for small inputs.

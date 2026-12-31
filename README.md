@@ -149,8 +149,9 @@ higher.
 ### 1.8 Experimental method
 
 1. **Select** a research question and relevant workloads from the
-   [benchmark catalogue](workloads/README.md). It contains 28 workloads, including controls that favour simple
-   policies and adversarial ones designed to expose specific weaknesses.
+   [benchmark catalogue](workloads/README.md). It contains 38 workloads, including controls that favour simple
+   policies, adversarial ones designed to expose specific weaknesses, and nine drawn from
+   quantitative research.
 2. **Characterise** each DAG: `W`, `S`, `W / S`, and the distribution of task sizes.
 3. **State a falsifiable hypothesis.** For example: "On workloads with highly uneven tasks,
    critical-path ordering reduces the makespan by at least 20% relative to round-robin on four
@@ -545,6 +546,19 @@ flowchart LR
 | [`/shared`](shared/dag_schema.json) | File format connecting `/frontend` to `/engine` |
 | [`/engine`](engine/README.md) | C++/MPI program that executes DAGs and contains the scheduling policy |
 | [`/hpcctl`](hpcctl/README.md) | Cluster management tool: commands, costs, and design |
+
+**Operations.** A workload is built from 16 operations, each a single task that the engine computes:
+
+| Group | Operations |
+| --- | --- |
+| Source | `init`: random values, zeros, ones, or the identity matrix |
+| Elementwise | `add`, `multiply`, `divide`, `scale`, `mod`, `sqrt` |
+| Linear algebra | `dot_product`, `cross_product`, `transpose`, `cholesky`, `solve_triangular` |
+| Layout | `slice`, `concat` |
+| Ordering | `sort`, `pct_rank` |
+
+Larger functions, such as `exp`, `rolling_corr`, and `solve_spd`, are Python functions that expand into
+these operations. See the [library reference](frontend/README.md).
 
 **Separation of responsibilities.** Python validates the DAG but performs none of its mathematics. The
 engine performs the mathematics but does not validate logic. Mismatched shapes, circular dependencies,

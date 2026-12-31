@@ -34,9 +34,38 @@ error never reaches the engine, by project contract. The engine owns only **runt
 
 - out of memory, MPI deadlocks and communication failures,
 - schema *parsing* failures (malformed or version-mismatched JSON),
-- Slurm preemption, NaN/Inf anomalies.
+- Slurm preemption, NaN/Inf anomalies, and the data-dependent failures listed under
+  [Kernels to implement](#kernels-to-implement).
 
 If the engine ever hits a logical error, that is a bug in `/frontend`, not here.
+
+## Kernels to implement
+
+The schema's `op` enum is the authoritative list, and each op's description there is normative. The
+first seven ops are `init`, `add`, `multiply`, `scale`, `mod`, `dot_product` and `cross_product`.
+Schema 1.3.0 added one `init` distribution and nine ops:
+
+| Op | Inputs and fields | Exact semantics |
+| -- | ----------------- | --------------- |
+| `init` with `eye` | square rank-2 `shape` | 1 on the diagonal, 0 elsewhere. The seed is present but ignored |
+| `transpose` | `[a]`, rank 2 | Element `(i, j)` of the result is element `(j, i)` of `a` |
+| `divide` | `[a, b]`, same shape | Elementwise `a / b` |
+| `sqrt` | `[a]` | Elementwise square root |
+| `cholesky` | `[a]`, square rank 2 | Lower-triangular `L` with `a = L Lᵀ`. Read only the lower triangle of `a`. **Set the strict upper triangle of the result to zero**: LAPACK `potrf` leaves old values there |
+| `solve_triangular` | `[L, b]`, `transpose` | Solve `L x = b`, or `Lᵀ x = b` when `transpose` is true. `L` is lower-triangular in both cases, and only its lower triangle may be read. `b` is `(n)` or `(n, m)` |
+| `slice` | `[a]`, `axis`, `start`, `stop` | Indices `start` to `stop - 1` along `axis`; every other axis whole |
+| `concat` | two or more, `axis` | Join along `axis` in `inputs` order. The same node may appear twice |
+| `sort` | `[a]`, `axis` | Ascending, each line along `axis` independently |
+| `pct_rank` | `[a]`, `axis` | 0-based position in a **stable** ascending sort along `axis`, divided by `length - 1`. Ties keep index order, so the earlier index gets the smaller value. Results lie in `[0, 1]` |
+
+Arrays are described in row-major index order, as in NumPy; LAPACK and BLAS default to
+column-major.
+
+Three failures depend on the data, so the builder cannot rule them out. Report them as runtime
+anomalies, like NaN or infinity: a matrix that is **not positive-definite**, a **zero divisor**
+(including a zero on the diagonal of `L`), and a **negative square root**.
+
+`workloads/tiny_allops_001.py` and `workloads/tiny_allops_002.py` together use every op.
 
 ## Writing the MPI application
 
