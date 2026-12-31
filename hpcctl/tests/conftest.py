@@ -173,8 +173,8 @@ def schema_path() -> Path:
 def valid_dag_document() -> dict[str, Any]:
     """Build a DAG document that conforms to contract 1.1.0.
 
-    Written by hand rather than generated with the ``vmath`` package: ``hpcctl`` validates the
-    contract, not the builder, and must not import ``vmath``.
+    Written by hand rather than generated with the ``frontend`` package: ``hpcctl`` validates the
+    contract, not the builder, and must not import ``frontend``.
 
     Returns:
         A valid five-node DAG document.
@@ -185,7 +185,7 @@ def valid_dag_document() -> dict[str, Any]:
             "dag_id": "bench-matmul-001",
             "ordering": "topological",
             "created_at": "2026-08-16T12:00:00Z",
-            "generator": "vmath-builder 0.1.0",
+            "generator": "frontend-builder 0.1.0",
         },
         "nodes": [
             {

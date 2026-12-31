@@ -8,9 +8,9 @@ Nodes are math operations. Edges are data dependencies. **Makespan** is the time
 
 | Path | What it is |
 |---|---|
-| `vmath/` | The frontend: a Python library that builds, validates and exports DAGs. Never does math |
-| `cases/` | The workloads: DAG scripts for controls, scheduler traps, real-world shapes and scale extremes |
-| `shared/dag_schema.json` | The contract between `vmath` and `engine`. Authoritative list of operations and fields |
+| `frontend/` | Python library that builds, validates and exports DAGs. Never does math |
+| `workloads/` | DAG scripts: controls, scheduler traps, real-world shapes and scale extremes |
+| `shared/dag_schema.json` | The contract between `frontend` and `engine`. Authoritative list of operations and fields |
 | `engine/` | C++/MPI program that runs a DAG. Schedulers live here. `src/main.cpp` may still be a stand-in |
 | `hpcctl/` | Python CLI that creates the AWS cluster, submits jobs and fetches results |
 
@@ -20,7 +20,7 @@ Each has details in its own README or, for `shared/`, in the schema's descriptio
 
 - **`engine/` is written by humans.** Do not write or edit engine code, including kernels, unless asked to for that specific task.
 - **Scheduling research belongs to the owner.** Do not suggest, design, implement or tune scheduling policies, propose experiments, or volunteer why one policy beat another. Explaining published work when asked is fine.
-- **Everything else is open:** `vmath`, validation, schema, cases, `hpcctl`, tests, docs, and analysis of recorded results.
+- **Everything else is open:** `frontend`, validation, schema, workloads, `hpcctl`, tests, docs, and analysis of recorded results.
 
 ## Commands
 
@@ -29,11 +29,11 @@ Run from the repository root unless a `cd` is shown. Use `uv` for everything. Ne
 ```bash
 uv sync --all-packages --all-groups                       # set up
 
-(cd vmath  && uv run pytest && uv run ruff check . && uv run ruff format src tests && uv run mypy .)
-(cd hpcctl && uv run pytest && uv run ruff check . && uv run ruff format .         && uv run mypy .)
+(cd frontend && uv run pytest && uv run ruff check . && uv run ruff format src tests && uv run mypy .)
+(cd hpcctl   && uv run pytest && uv run ruff check . && uv run ruff format .         && uv run mypy .)
 
-uv run python cases/tiny_allops_001.py                    # print one DAG as JSON
-uv run hpcctl submit cases/tiny_allops_001.py --validate-only    # full local check, free
+uv run python workloads/tiny_allops_001.py                # print one DAG as JSON
+uv run hpcctl submit workloads/tiny_allops_001.py --validate-only    # full local check, free
 ```
 
 Run both test suites after any change to `shared/`, because both sides read the schema.
@@ -44,7 +44,7 @@ Run both test suites after any change to `shared/`, because both sides read the 
 
 **Only a valid DAG may reach the cluster.** Python catches every logic error. C++ handles only runtime problems: out of memory, MPI failures, malformed JSON, preemption, and NaN or Inf.
 
-If the engine hits a logic error, that is a `vmath` bug.
+If the engine hits a logic error, that is a `frontend` bug.
 
 | Exception | Raised for |
 |---|---|
@@ -54,14 +54,14 @@ If the engine hits a logic error, that is a `vmath` bug.
 | `CyclicDependencyError` | The graph has a cycle. The only check that waits until serialization |
 | `ValueError`, `TypeError`, `ZeroDivisionError` | Bad arguments rather than bad math |
 
-## How `vmath` behaves
+## How `frontend` behaves
 
 - **Lazy math, immediate checks.** `a + b` computes nothing, but a bad shape fails on that line.
 - **Nodes do not belong to a graph.** `Graph([outputs], dag_id=...)` walks back from the outputs and drops anything unused.
 - **Primitives and composites.** A primitive is one node and one C++ kernel. A composite is a Python function that expands into primitives and costs no C++ work. **Prefer composites.**
 - **A method or operator is one node. A function may be many.** Exceptions: `a - b` is 2 nodes, and `a ** n` expands.
 - **No broadcasting.** Shapes must match exactly. To spread a column `w` of shape `(N, 1)` across `K` columns, use `w @ InitNode((1, K), seed=..., distribution="ones")`.
-- **Inputs are seeds, not data.** Every input node needs a `seed`, even `zeros` and `ones`. Random inputs in one case must use different seeds, or their data is identical.
+- **Inputs are seeds, not data.** Every input node needs a `seed`, even `zeros` and `ones`. Random inputs in one workload must use different seeds, or their data is identical.
 - **Output is deterministic.** Use `include_timestamp=False` for byte-stable JSON.
 - **`est_flops` counts operations. It is not a time.** It ignores memory bandwidth, cache and dtype.
 - **`sin`, `cos` and `exp` are Taylor series** with no range reduction. They are accurate only for small inputs.
@@ -73,16 +73,16 @@ If the engine hits a logic error, that is a `vmath` bug.
 **Add a primitive:** first confirm that no composite can do the job, since each one costs a C++ kernel. Then update all of these together:
 
 1. `shared/dag_schema.json`: the `op` enum, its fields, an `if/then` block that forbids those fields on other operations, engine semantics, and a minor version bump
-2. `vmath`: `OpName`, the node class, the shape rule, the cost function, exports, `SCHEMA_VERSION`
+2. `frontend`: `OpName`, the node class, the shape rule, the cost function, exports, `SCHEMA_VERSION`
 3. The NumPy evaluators in the tests, plus a rejection test for each way it can be misused
 4. The operation tables in the READMEs
 
-**Add a case:**
+**Add a workload:**
 
-- Name it `cases/<name>_NNN.py`, with `dag_id` equal to the filename using hyphens.
+- Name it `workloads/<name>_NNN.py`, with `dag_id` equal to the filename using hyphens.
 - End with one `emit(...)` call. `hpcctl` passes the output path as `sys.argv[1]`, so **scripts cannot take their own arguments**. Make a new numbered file for a new size.
 - The docstring says what it measures and suggests `-n` values.
-- Add it to the catalog in `cases/README.md`. Every script in the folder is tested automatically.
+- Add it to the catalog in `workloads/README.md`. Every script in the folder is tested automatically.
 - Default nodes are `c5.large` (2 vCPUs, 4 GiB). Keep live data well below that.
 
 **Keep `README.md` current** when setup steps, architecture (mermaid diagrams) or the problem statement change.
@@ -92,7 +92,7 @@ If the engine hits a logic error, that is a `vmath` bug.
 - `ruff` and `mypy --strict` must pass. Lines are at most 100 characters.
 - Every function has a Google-style docstring with types. Test functions are exempt.
 - Test with `pytest` and keep coverage high.
-- `hpcctl` must never import `vmath`. It validates the JSON, not the builder. Tests enforce this.
+- `hpcctl` must never import `frontend`. It validates the JSON, not the builder. Tests enforce this.
 - Commands that touch AWS must support `--dry-run`.
 - Never weaken a check or a test just to make something pass.
 

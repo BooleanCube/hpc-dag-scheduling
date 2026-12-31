@@ -53,7 +53,7 @@ docstring-code-format = true
 
 [tool.mypy]
 strict = true
-# 3.12, not 3.11: numpy lives in the workspace venv for /vmath, pytest's approx() imports it
+# 3.12, not 3.11: numpy lives in the workspace venv for /frontend, pytest's approx() imports it
 # when present, and numpy 2.x stubs use PEP 695 `type` statements that only parse at 3.12+.
 python_version = "3.12"
 exclude = ['^\.venv/']

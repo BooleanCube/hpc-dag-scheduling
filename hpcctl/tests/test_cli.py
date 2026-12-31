@@ -629,14 +629,14 @@ class TestSubmitGeometry:
         assert "--distribution=cyclic" in result.stdout
 
 
-class TestSubmitCaseScript:
-    """`submit <case.py>` compiles the script to a DAG document before validating."""
+class TestSubmitWorkloadScript:
+    """`submit <workload.py>` compiles the script to a DAG document before validating."""
 
     @pytest.fixture
-    def case_script(self, valid_dag: Path, tmp_path: Path) -> Path:
-        """Create a stand-in case script honouring the argv[1] output contract.
+    def workload_script(self, valid_dag: Path, tmp_path: Path) -> Path:
+        """Create a stand-in workload script honouring the argv[1] output contract.
 
-        It copies a pre-built valid document rather than importing ``vmath``: these tests
+        It copies a pre-built valid document rather than importing ``frontend``: these tests
         exercise hpcctl's compile contract, not the builder.
 
         Args:
@@ -644,38 +644,38 @@ class TestSubmitCaseScript:
             tmp_path: Per-test scratch directory.
 
         Returns:
-            Path to an executable case script.
+            Path to an executable workload script.
         """
-        script = tmp_path / "case-mini.py"
+        script = tmp_path / "workload-mini.py"
         script.write_text(
             f"import shutil, sys\nshutil.copy({str(valid_dag)!r}, sys.argv[1])\n",
             encoding="utf-8",
         )
         return script
 
-    def test_dry_run_compiles_and_previews(self, runner: CliRunner, case_script: Path) -> None:
-        result = runner.invoke(app, ["submit", str(case_script), "--dry-run"], env=blank_env())
+    def test_dry_run_compiles_and_previews(self, runner: CliRunner, workload_script: Path) -> None:
+        result = runner.invoke(app, ["submit", str(workload_script), "--dry-run"], env=blank_env())
         assert result.exit_code == 0, result.stdout + result.stderr
         assert "compiled" in result.stderr
         assert "sbatch" in result.stdout
 
     def test_compiled_document_lands_in_the_run_dir(
-        self, runner: CliRunner, case_script: Path, tmp_path: Path
+        self, runner: CliRunner, workload_script: Path, tmp_path: Path
     ) -> None:
         run_dir = tmp_path / "run"
         result = runner.invoke(
             app,
-            ["submit", str(case_script), "--dry-run"],
+            ["submit", str(workload_script), "--dry-run"],
             env=blank_env(HPCCTL_RUN_DIR=str(run_dir)),
         )
         assert result.exit_code == 0
-        assert (run_dir / "case-mini.json").is_file()
+        assert (run_dir / "workload-mini.json").is_file()
 
-    def test_validate_only_works_on_a_case_script(
-        self, runner: CliRunner, case_script: Path
+    def test_validate_only_works_on_a_workload_script(
+        self, runner: CliRunner, workload_script: Path
     ) -> None:
         result = runner.invoke(
-            app, ["submit", str(case_script), "--validate-only"], env=blank_env()
+            app, ["submit", str(workload_script), "--validate-only"], env=blank_env()
         )
         assert result.exit_code == 0, result.stdout + result.stderr
         assert "valid DAG" in result.stderr
@@ -701,7 +701,7 @@ class TestSubmitCaseScript:
         script.write_text("pass\n", encoding="utf-8")
         result = runner.invoke(app, ["submit", str(script), "--dry-run"], env=blank_env())
         assert result.exit_code == ExitCode.CONFIG
-        assert "vmath.emit" in result.stderr
+        assert "frontend.emit" in result.stderr
 
     def test_json_documents_still_submit_directly(self, runner: CliRunner, valid_dag: Path) -> None:
         result = runner.invoke(app, ["submit", str(valid_dag), "--dry-run"], env=blank_env())

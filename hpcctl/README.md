@@ -26,8 +26,8 @@ set -a && . hpcctl/.env && set +a              # once per shell
 
 uv run hpcctl boot                             # 1. create the cluster
 uv run hpcctl deploy                           # 2. build the engine, ship the binary
-uv run hpcctl submit cases/wide_skewed_001.py -n 4
-                                               # 3. compile + run a case; prints a job ID
+uv run hpcctl submit workloads/wide_skewed_001.py -n 4
+                                               # 3. compile + run a workload; prints a job ID
 uv run hpcctl result 2                         # 4. download that job's outputs
 uv run hpcctl destroy                          # 5. stop paying (type the name to confirm)
 ```
@@ -37,10 +37,10 @@ every time, so a rebooted cluster (fresh IP) just works. The first job after `bo
 ~5 minutes for compute nodes to cold-start; warm jobs run in seconds. Poll anything with
 `uv run hpcctl status` (`--no-queue` to skip SSH).
 
-**Submitting:** `submit` takes a Python case script (it runs the script with an output
-path as `argv[1]` — the `vmath.emit` convention — then validates and ships the document)
+**Submitting:** `submit` takes a Python workload script (it runs the script with an output
+path as `argv[1]` — the `frontend.emit` convention — then validates and ships the document)
 or an already-serialized DAG JSON. The benchmark suite lives in
-[`/cases`](../cases/README.md).
+[`/workloads`](../workloads/README.md).
 
 **Job geometry:** `-n N` = N compute instances running **N+1 MPI ranks** — cyclic placement
 gives every instance one worker and wraps the scheduler (the highest rank, by engine
@@ -91,7 +91,7 @@ How the module works, and the decisions that keep it safe to operate:
   installs from itself.
 - **hpcctl validates the contract, not the builder.** `submit` checks DAGs against
   `/shared/dag_schema.json` with `jsonschema` — exactly what the engine reads — and never
-  imports `/vmath`. Case scripts are compiled in a **subprocess** for the same reason;
+  imports `/frontend`. Workload scripts are compiled in a **subprocess** for the same reason;
   it is the one external command a dry-run runs (local, free, and required for the
   preview), and never an AWS-touching tool.
 - **The bootstrap script is content-addressed in S3** (SHA-256 in the key), so which script a

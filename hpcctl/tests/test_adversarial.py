@@ -1012,14 +1012,14 @@ class TestExitCodeContract:
 class TestNoTasksDependency:
     """P4. hpcctl validates the contract, not the builder."""
 
-    def test_cli_import_pulls_in_neither_vmath_nor_numpy_nor_click(self) -> None:
+    def test_cli_import_pulls_in_neither_frontend_nor_numpy_nor_click(self) -> None:
         completed = subprocess.run(
             [
                 "python",
                 "-c",
                 "import sys, hpcctl.cli;"
                 "banned=[m for m in sys.modules if m.split('.')[0] in "
-                "{'vmath','numpy','click'}];"
+                "{'frontend','numpy','click'}];"
                 "print(banned)",
             ],
             capture_output=True,
@@ -1030,7 +1030,7 @@ class TestNoTasksDependency:
         assert completed.returncode == 0, completed.stderr
         assert completed.stdout.strip() == "[]", completed.stdout
 
-    @pytest.mark.parametrize("banned", ["vmath", "numpy", "click"])
+    @pytest.mark.parametrize("banned", ["frontend", "numpy", "click"])
     def test_no_module_imports_the_banned_packages(self, banned: str) -> None:
         pattern = re.compile(rf"^\s*(import|from)\s+{banned}\b", re.M)
         for path in _python_sources():

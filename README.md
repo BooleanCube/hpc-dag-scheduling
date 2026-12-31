@@ -149,8 +149,8 @@ higher.
 ### 1.8 Experimental method
 
 1. **Select** a research question and relevant workloads from the
-   [benchmark catalogue](cases/README.md). It contains 28 cases, including controls that favour simple
-   policies and adversarial cases designed to expose specific weaknesses.
+   [benchmark catalogue](workloads/README.md). It contains 28 workloads, including controls that favour simple
+   policies and adversarial ones designed to expose specific weaknesses.
 2. **Characterise** each DAG: `W`, `S`, `W / S`, and the distribution of task sizes.
 3. **State a falsifiable hypothesis.** For example: "On workloads with highly uneven tasks,
    critical-path ordering reduces the makespan by at least 20% relative to round-robin on four
@@ -288,7 +288,7 @@ uv run hpcctl boot --dry-run
 
 cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release
 cmake --build engine/build
-uv run python cases/tiny_allops_001.py > /tmp/tiny.json
+uv run python workloads/tiny_allops_001.py > /tmp/tiny.json
 mpirun -np 3 --oversubscribe engine/build/bin/engine --dag /tmp/tiny.json
 ```
 
@@ -444,7 +444,7 @@ The file is never loaded automatically, because the tool can incur costs.
 | 1. Create the cluster | `uv run hpcctl boot` | Approximately 15 minutes |
 | 2. Check its status | `uv run hpcctl status --no-queue` | Continue at `CREATE_COMPLETE` |
 | 3. Deploy the engine | `uv run hpcctl deploy` | Compiles and uploads |
-| 4. Submit a workload | `uv run hpcctl submit cases/tiny_allops_001.py -n 2` | Uses two machines and prints a job ID |
+| 4. Submit a workload | `uv run hpcctl submit workloads/tiny_allops_001.py -n 2` | Uses two machines and prints a job ID |
 | 5. Monitor the queue | `uv run hpcctl status` | The first job waits about five minutes for machines |
 | 6. Download the results | `uv run hpcctl result <job id>` | Saved to `results/<job id>/` |
 | 7. Delete the cluster | `uv run hpcctl destroy` | Also deletes the shared disk; download results first |
@@ -531,7 +531,7 @@ address (an AWS *Elastic IP*).
 
 ```mermaid
 flowchart LR
-    Cases["/cases<br/>workloads"] --> V["/vmath<br/>builds and validates the DAG"]
+    Workloads["/workloads<br/>DAG scripts"] --> V["/frontend<br/>builds and validates the DAG"]
     V --> S["/shared<br/>file format"]
     S --> E["/engine<br/>schedules and computes"]
     H["/hpcctl<br/>manages the cluster"] -. "deploys and launches" .-> E
@@ -540,9 +540,9 @@ flowchart LR
 
 | Path | Contents |
 | --- | --- |
-| [`/cases`](cases/README.md) | Benchmark workloads and guidance on interpreting them |
-| [`/vmath`](vmath/README.md) | Python library that describes computations as DAGs |
-| [`/shared`](shared/dag_schema.json) | File format connecting `/vmath` to `/engine` |
+| [`/workloads`](workloads/README.md) | Benchmark workloads and guidance on interpreting them |
+| [`/frontend`](frontend/README.md) | Python library that describes computations as DAGs |
+| [`/shared`](shared/dag_schema.json) | File format connecting `/frontend` to `/engine` |
 | [`/engine`](engine/README.md) | C++/MPI program that executes DAGs and contains the scheduling policy |
 | [`/hpcctl`](hpcctl/README.md) | Cluster management tool: commands, costs, and design |
 

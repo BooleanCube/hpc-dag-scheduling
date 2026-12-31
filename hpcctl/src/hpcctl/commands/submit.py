@@ -35,7 +35,7 @@ DagArgument = Annotated[
         exists=True,
         dir_okay=False,
         readable=True,
-        help="A Python case script that builds a DAG (compiled automatically), "
+        help="A Python workload script that builds a DAG (compiled automatically), "
         "or an already-serialized DAG JSON file.",
         show_default=False,
     ),
@@ -68,7 +68,7 @@ def submit(
 ) -> None:
     """Compile and validate a DAG, then submit it to Slurm as a batch job.
 
-    A ``.py`` argument is a case script: it is run first (see :func:`_compile_case`) and the
+    A ``.py`` argument is a workload script: it is run first (see :func:`_compile_workload`) and the
     document it writes is what proceeds. Anything else is treated as an already-serialized
     DAG JSON file.
 
@@ -88,7 +88,7 @@ def submit(
     )
 
     if dag.suffix == ".py":
-        dag = _compile_case(dag, settings, raw=raw)
+        dag = _compile_workload(dag, settings, raw=raw)
 
     document = validate_dag_file(dag, schema_path=settings.schema_path)
     warning = check_version_compatibility(document, load_schema(settings.schema_path))
@@ -179,10 +179,10 @@ def submit(
     console.render_notice(f"submitted job {match.group(1)} as {resolved_name!r}")
 
 
-def _compile_case(script: Path, settings: Settings, *, raw: bool) -> Path:
-    """Run a Python case script and return the DAG document it wrote.
+def _compile_workload(script: Path, settings: Settings, *, raw: bool) -> Path:
+    """Run a Python workload script and return the DAG document it wrote.
 
-    The contract (implemented by ``vmath.emit``): the script is executed with the destination
+    The contract (implemented by ``frontend.emit``): the script is executed with the destination
     path as its first argument and must serialize exactly one graph there. Running the script
     in a subprocess rather than importing it keeps hpcctl on the right side of its own design
     rule -- the CLI validates serialized documents and never imports the builder.
@@ -193,7 +193,7 @@ def _compile_case(script: Path, settings: Settings, *, raw: bool) -> Path:
     process, never a remote or AWS-touching tool.
 
     Args:
-        script: The case script.
+        script: The workload script.
         settings: Resolved settings supplying the run directory.
         raw: Suppress the compilation notice, keeping ``--raw`` output byte-exact.
 
@@ -210,9 +210,9 @@ def _compile_case(script: Path, settings: Settings, *, raw: bool) -> Path:
     run([sys.executable, str(script), str(target)], dry_run=False, capture=True)
     if not target.is_file():
         raise InvalidConfigError(
-            f"case script wrote no DAG document: {script}",
+            f"workload script wrote no DAG document: {script}",
             hint=(
-                "A case script must end with vmath.emit(graph), which writes to the path "
+                "A workload script must end with frontend.emit(graph), which writes to the path "
                 "hpcctl passes as the script's first argument."
             ),
         )
