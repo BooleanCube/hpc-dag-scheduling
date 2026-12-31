@@ -776,7 +776,7 @@ class TestSubmitValidation:
         self, runner: CliRunner, tmp_path: Path
     ) -> None:
         document = valid_dag_document()
-        document["nodes"][0]["op"] = "transpose"
+        document["nodes"][0]["op"] = "not_an_op"
         path = tmp_path / "badop.json"
         path.write_text(json.dumps(document), encoding="utf-8")
         result = runner.invoke(app, ["submit", "--dry-run", str(path)], env=blank_env())
@@ -787,7 +787,7 @@ class TestSubmitValidation:
         self, runner: CliRunner, tmp_path: Path
     ) -> None:
         document = valid_dag_document()
-        document["nodes"][0]["op"] = "transpose"
+        document["nodes"][0]["op"] = "not_an_op"
         document["nodes"][1]["dtype"] = "int8"
         del document["metadata"]["ordering"]
         path = tmp_path / "many.json"

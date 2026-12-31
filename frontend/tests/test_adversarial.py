@@ -641,8 +641,8 @@ class TestSerializationConformance:
     def test_schema_version_is_pinned(self, assert_conforms: Conforms) -> None:
         document = Graph([InitNode((2,), seed=1)], dag_id="v").serialize(include_timestamp=False)
         assert_conforms(document)
-        assert document["metadata"]["schema_version"] == "1.2.0"
-        assert SCHEMA_VERSION == "1.2.0"
+        assert document["metadata"]["schema_version"] == "1.3.0"
+        assert SCHEMA_VERSION == "1.3.0"
 
     def test_ordering_is_declared_and_actually_holds(self, assert_conforms: Conforms) -> None:
         a = InitNode((3, 4), seed=1)

@@ -5,8 +5,8 @@ right node count. It works over the *serialized document*, not the node objects,
 that every payload the wire carries is the one the maths needs.
 
 ``init`` values come from an ``overrides`` mapping keyed by node ID, so the test never depends on
-reproducing the engine's PRNG -- only ``ones`` and ``zeros`` are reproducible across languages, and
-substitution sidesteps the issue entirely.
+reproducing the engine's PRNG -- only ``ones``, ``zeros``, and ``eye`` are reproducible across
+languages, and substitution sidesteps the issue entirely.
 
 **Tolerances are computed, not guessed.** Three traps make a naive fixed tolerance flaky:
 
@@ -65,6 +65,8 @@ def evaluate(document: Document, overrides: dict[str, Array]) -> dict[str, Array
                     env[node_id] = np.ones(shape, dtype=node["dtype"])
                 elif distribution == "zeros":
                     env[node_id] = np.zeros(shape, dtype=node["dtype"])
+                elif distribution == "eye":
+                    env[node_id] = np.eye(shape[0], dtype=node["dtype"])
                 else:
                     rng = np.random.default_rng(node["seed"])
                     drawn = (
@@ -88,6 +90,33 @@ def evaluate(document: Document, overrides: dict[str, Array]) -> dict[str, Array
             env[node_id] = left @ env[node["inputs"][1]]
         elif op == "cross_product":
             env[node_id] = np.cross(left, env[node["inputs"][1]])
+        elif op == "transpose":
+            env[node_id] = left.T
+        elif op == "divide":
+            env[node_id] = left / env[node["inputs"][1]]
+        elif op == "sqrt":
+            env[node_id] = np.sqrt(left)
+        elif op == "cholesky":
+            env[node_id] = np.linalg.cholesky(left)
+        elif op == "solve_triangular":
+            # tril first: the contract says only the lower triangle of L is read.
+            lower = np.tril(left)
+            matrix = lower.T if node["transpose"] else lower
+            env[node_id] = np.linalg.solve(matrix, env[node["inputs"][1]])
+        elif op == "slice":
+            window = [slice(None)] * left.ndim
+            window[node["axis"]] = slice(node["start"], node["stop"])
+            env[node_id] = left[tuple(window)]
+        elif op == "concat":
+            env[node_id] = np.concatenate([env[ref] for ref in node["inputs"]], axis=node["axis"])
+        elif op == "sort":
+            env[node_id] = np.sort(left, axis=node["axis"])
+        elif op == "pct_rank":
+            axis = node["axis"]
+            # argsort of a stable argsort is each element's position in the sorted order.
+            order = np.argsort(left, axis=axis, kind="stable")
+            position = np.argsort(order, axis=axis, kind="stable")
+            env[node_id] = (position / (left.shape[axis] - 1)).astype(node["dtype"])
         else:  # pragma: no cover - the op enum is closed
             raise AssertionError(f"unhandled op {op!r}")
     return env
@@ -394,8 +423,8 @@ class TestOperatorNumerics:
 
 
 class TestInterpreterCoversEveryOp:
-    def test_all_seven_ops_evaluate(self) -> None:
-        """A graph exercising the whole enum, so the interpreter cannot silently skip one."""
+    def test_the_seven_v12_ops_evaluate(self) -> None:
+        """A graph exercising the whole v1.2.0 enum, so the interpreter cannot silently skip one."""
         m = InitNode((3, 3), seed=1, name="m")
         u = InitNode((3,), seed=2, name="u")
         v = InitNode((3,), seed=3, name="v")

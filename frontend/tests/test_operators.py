@@ -12,6 +12,7 @@ import pytest
 from frontend import (
     AddNode,
     CrossProductNode,
+    DivideNode,
     DotProductNode,
     Graph,
     InitNode,
@@ -453,9 +454,13 @@ class TestNotImplementedProtocol:
         """Flipped in v1.2.0: node * node builds a MultiplyNode rather than deferring."""
         assert isinstance(m44.__mul__(InitNode((4, 4), seed=9)), MultiplyNode)
 
-    def test_truediv_returns_not_implemented_for_nodes(self, m44: Node) -> None:
-        other = InitNode((4, 4), seed=9)
-        assert m44.__truediv__(other) is NotImplemented  # type: ignore[operator]
+    def test_truediv_no_longer_returns_not_implemented_for_nodes(self, m44: Node) -> None:
+        """Flipped in v1.3.0: node / node builds a DivideNode rather than deferring."""
+        assert isinstance(m44.__truediv__(InitNode((4, 4), seed=9)), DivideNode)
+
+    @pytest.mark.parametrize("other", ["text", None, True])
+    def test_truediv_returns_not_implemented_for_foreign_types(self, m44: Node, other: Any) -> None:
+        assert m44.__truediv__(other) is NotImplemented
 
     def test_matmul_returns_not_implemented_for_foreign_types(self, m44: Node) -> None:
         assert m44.__matmul__("text") is NotImplemented  # type: ignore[operator]

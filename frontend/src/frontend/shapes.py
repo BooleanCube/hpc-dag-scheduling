@@ -12,6 +12,7 @@ Error messages follow one convention: ``"{op}: {problem}, got {actual} ({where})
 
 import math
 import sys
+from collections.abc import Sequence
 
 from frontend.dtypes import MAX_RANK, Shape
 from frontend.exceptions import DimensionalityError, ShapeMismatchError
@@ -60,9 +61,9 @@ def describe(*nodes: str) -> str:
 def _infer_elementwise_binary(a: Shape, b: Shape, *, op: str, where: str) -> Shape:
     """Infer the output shape of a binary elementwise op requiring identical shapes.
 
-    ``add`` and ``multiply`` share this rule exactly, differing only in the op name they put in
-    the error message. They delegate here rather than each carrying a copy of the branch: a
-    divergence between the two would be a silent correctness bug.
+    ``add``, ``multiply``, and ``divide`` share this rule exactly, differing only in the op name
+    they put in the error message. They delegate here rather than each carrying a copy of the
+    branch: a divergence between them would be a silent correctness bug.
 
     Args:
         a: Shape of the left operand.
@@ -237,6 +238,254 @@ def infer_cross(a: Shape, b: Shape, *, where: str) -> Shape:
     return (3,)
 
 
+def infer_divide(a: Shape, b: Shape, *, where: str) -> Shape:
+    """Infer the output shape of an elementwise quotient.
+
+    Identical rule to :func:`infer_add`: exact shape equality, no broadcasting.
+
+    Args:
+        a: Shape of the dividend.
+        b: Shape of the divisor.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Returns:
+        The common shape.
+
+    Raises:
+        ShapeMismatchError: If the two shapes are not identical.
+    """
+    return _infer_elementwise_binary(a, b, op="divide", where=where)
+
+
+def infer_sqrt(a: Shape, *, where: str) -> Shape:
+    """Infer the output shape of an elementwise square root.
+
+    Args:
+        a: Shape of the operand.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Returns:
+        The operand shape, unchanged.
+
+    Raises:
+        DimensionalityError: If the operand rank exceeds ``MAX_RANK``.
+    """
+    if len(a) > MAX_RANK:
+        raise DimensionalityError(
+            f"sqrt: operand rank must not exceed {MAX_RANK}, got rank {len(a)} ({where})"
+        )
+    return a
+
+
+def infer_transpose(a: Shape, *, where: str) -> Shape:
+    """Infer the output shape of a matrix transpose.
+
+    Args:
+        a: Shape of the operand.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Returns:
+        ``(n, m)`` for an ``(m, n)`` operand.
+
+    Raises:
+        DimensionalityError: If the operand is not rank 2.
+    """
+    if len(a) != 2:
+        raise DimensionalityError(
+            f"transpose: operand must be a rank-2 matrix, got rank {len(a)} ({where})"
+        )
+    return (a[1], a[0])
+
+
+def _require_square_matrix(a: Shape, *, op: str, where: str) -> None:
+    """Check that a shape is a square matrix, rank before squareness.
+
+    Args:
+        a: Shape to check.
+        op: Schema op name, used only in the error message.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Raises:
+        DimensionalityError: If the shape is not rank 2.
+        ShapeMismatchError: If the shape is rank 2 but not square.
+    """
+    if len(a) != 2:
+        raise DimensionalityError(
+            f"{op}: matrix operand must be rank-2, got rank {len(a)} ({where})"
+        )
+    if a[0] != a[1]:
+        raise ShapeMismatchError(f"{op}: matrix operand must be square, got {a} ({where})")
+
+
+def infer_cholesky(a: Shape, *, where: str) -> Shape:
+    """Infer the output shape of a Cholesky factorization.
+
+    Args:
+        a: Shape of the matrix to factor.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Returns:
+        The operand shape, unchanged.
+
+    Raises:
+        DimensionalityError: If the operand is not rank 2.
+        ShapeMismatchError: If the operand is not square.
+    """
+    _require_square_matrix(a, op="cholesky", where=where)
+    return a
+
+
+def infer_solve_triangular(a: Shape, b: Shape, *, where: str) -> Shape:
+    """Infer the output shape of a triangular solve.
+
+    Args:
+        a: Shape of the lower-triangular matrix.
+        b: Shape of the right-hand side, ``(n,)`` or ``(n, m)``.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Returns:
+        The right-hand side's shape.
+
+    Raises:
+        DimensionalityError: If the matrix is not rank 2, or the right-hand side is not rank 1
+            or rank 2.
+        ShapeMismatchError: If the matrix is not square, or the leading extents disagree.
+    """
+    _require_square_matrix(a, op="solve_triangular", where=where)
+    if len(b) not in (1, 2):
+        raise DimensionalityError(
+            f"solve_triangular: right-hand side must be rank-1 or rank-2, got rank {len(b)} "
+            f"({where})"
+        )
+    if a[0] != b[0]:
+        raise ShapeMismatchError(
+            f"solve_triangular: leading extents must agree, got {a} and {b}, "
+            f"{a[0]} != {b[0]} ({where})"
+        )
+    return b
+
+
+def _require_axis(a: Shape, axis: int, *, op: str, where: str) -> None:
+    """Check that an axis names a dimension of a shape.
+
+    Negative axes are rejected rather than normalized: the serialized ``axis`` is always the
+    literal one the caller wrote, and the engine needs no wrap-around rule.
+
+    Args:
+        a: Shape being indexed.
+        axis: Requested axis.
+        op: Schema op name, used only in the error message.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Raises:
+        DimensionalityError: If ``axis`` is negative or not less than the rank. No axis is valid
+            for a rank-0 operand.
+    """
+    if not 0 <= axis < len(a):
+        raise DimensionalityError(
+            f"{op}: axis must be in [0, rank), got axis {axis} for rank {len(a)} ({where})"
+        )
+
+
+def infer_slice(a: Shape, start: int, stop: int, axis: int, *, where: str) -> Shape:
+    """Infer the output shape of a contiguous half-open slice along one axis.
+
+    Args:
+        a: Shape of the operand.
+        start: First index kept.
+        stop: One past the last index kept.
+        axis: Axis to slice.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Returns:
+        The operand shape with ``axis`` shrunk to ``stop - start``.
+
+    Raises:
+        DimensionalityError: If ``axis`` is out of range.
+        ShapeMismatchError: If the bounds are not ``0 <= start < stop <= extent``.
+    """
+    _require_axis(a, axis, op="slice", where=where)
+    if not 0 <= start < stop <= a[axis]:
+        raise ShapeMismatchError(
+            f"slice: bounds must satisfy 0 <= start < stop <= {a[axis]}, "
+            f"got [{start}, {stop}) on axis {axis} of {a} ({where})"
+        )
+    return (*a[:axis], stop - start, *a[axis + 1 :])
+
+
+def infer_concat(shapes: Sequence[Shape], axis: int, *, where: str) -> Shape:
+    """Infer the output shape of a concatenation along one axis.
+
+    Args:
+        shapes: Operand shapes, in order; at least one.
+        axis: Axis to join along.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Returns:
+        The common shape with ``axis`` grown to the sum of the operands' extents.
+
+    Raises:
+        DimensionalityError: If ``axis`` is out of range, or the operand ranks differ.
+        ShapeMismatchError: If the operands differ anywhere except along ``axis``.
+    """
+    first = shapes[0]
+    _require_axis(first, axis, op="concat", where=where)
+    for shape in shapes[1:]:
+        if len(shape) != len(first):
+            raise DimensionalityError(
+                f"concat: operand ranks must match, got {first} and {shape} ({where})"
+            )
+        if shape[:axis] != first[:axis] or shape[axis + 1 :] != first[axis + 1 :]:
+            raise ShapeMismatchError(
+                f"concat: operand shapes must match except along axis {axis}, "
+                f"got {first} and {shape} ({where})"
+            )
+    return (*first[:axis], sum(shape[axis] for shape in shapes), *first[axis + 1 :])
+
+
+def infer_sort(a: Shape, axis: int, *, where: str) -> Shape:
+    """Infer the output shape of a sort along one axis.
+
+    Args:
+        a: Shape of the operand.
+        axis: Axis to sort along.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Returns:
+        The operand shape, unchanged.
+
+    Raises:
+        DimensionalityError: If ``axis`` is out of range, which includes every rank-0 operand.
+    """
+    _require_axis(a, axis, op="sort", where=where)
+    return a
+
+
+def infer_pct_rank(a: Shape, axis: int, *, where: str) -> Shape:
+    """Infer the output shape of a percentile rank along one axis.
+
+    Args:
+        a: Shape of the operand.
+        axis: Axis to rank along.
+        where: Operand description for the error message, from :func:`describe`.
+
+    Returns:
+        The operand shape, unchanged.
+
+    Raises:
+        DimensionalityError: If ``axis`` is out of range, which includes every rank-0 operand.
+        ShapeMismatchError: If the ranked extent is 1, since positions are divided by
+            ``extent - 1``.
+    """
+    _require_axis(a, axis, op="pct_rank", where=where)
+    if a[axis] < 2:
+        raise ShapeMismatchError(
+            f"pct_rank: ranked axis must have length at least 2, got length {a[axis]} "
+            f"on axis {axis} of {a} ({where})"
+        )
+    return a
+
+
 def flops_init(shape: Shape) -> float:
     """Estimate the cost of filling a source tensor: one PRNG draw per element.
 
@@ -252,7 +501,9 @@ def flops_init(shape: Shape) -> float:
 def flops_elementwise(shape: Shape) -> float:
     """Estimate the cost of an elementwise op: one operation per output element.
 
-    Covers ``add``, ``multiply``, and ``scale``.
+    Covers ``add``, ``multiply``, ``scale``, ``divide``, ``sqrt``, ``transpose``, ``slice``, and
+    ``concat``. The last three do no arithmetic; counting elements moved keeps them from looking
+    free.
 
     Args:
         shape: Output shape of the node.
@@ -299,3 +550,45 @@ def flops_cross() -> float:
         ``9.0`` -- six multiplies and three subtractions.
     """
     return 9.0
+
+
+def flops_cholesky(shape: Shape) -> float:
+    """Estimate the cost of factoring an ``(n, n)`` matrix.
+
+    Args:
+        shape: Shape of the matrix.
+
+    Returns:
+        ``n**3 / 3``, saturated at the largest finite float.
+    """
+    return _as_cost(shape[0] ** 3) / 3.0
+
+
+def flops_solve_triangular(a: Shape, b: Shape) -> float:
+    """Estimate the cost of a triangular solve.
+
+    Args:
+        a: Shape of the triangular matrix, ``(n, n)``.
+        b: Shape of the right-hand side.
+
+    Returns:
+        ``n * prod(b)``, saturated at the largest finite float.
+    """
+    return _as_cost(a[0] * math.prod(b))
+
+
+def flops_sort(shape: Shape, axis: int) -> float:
+    """Estimate the cost of a comparison sort along one axis.
+
+    Covers ``sort`` and ``pct_rank``.
+
+    Args:
+        shape: Shape of the operand.
+        axis: Axis being sorted.
+
+    Returns:
+        ``prod(shape) * ceil(log2(shape[axis]))``, saturated at the largest finite float. Zero
+        for a length-1 axis, which is already sorted.
+    """
+    # (n - 1).bit_length() is ceil(log2 n) exactly, with no floating-point rounding.
+    return _as_cost(math.prod(shape) * (shape[axis] - 1).bit_length())

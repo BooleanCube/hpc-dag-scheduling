@@ -261,7 +261,7 @@ class TestSubmit:
 
     def test_validate_only_on_a_bad_dag_exits_four(self, runner: CliRunner, tmp_path: Path) -> None:
         document = valid_dag_document()
-        document["nodes"][2]["op"] = "transpose"
+        document["nodes"][2]["op"] = "not_an_op"
         bad = tmp_path / "bad.json"
         bad.write_text(json.dumps(document), encoding="utf-8")
         result = runner.invoke(
@@ -277,7 +277,7 @@ class TestSubmit:
 
     def test_violations_are_tabulated_on_stderr(self, runner: CliRunner, tmp_path: Path) -> None:
         document = valid_dag_document()
-        document["nodes"][2]["op"] = "transpose"
+        document["nodes"][2]["op"] = "not_an_op"
         bad = tmp_path / "bad.json"
         bad.write_text(json.dumps(document), encoding="utf-8")
         result = runner.invoke(app, ["submit", "--dry-run", str(bad)], env=blank_env())

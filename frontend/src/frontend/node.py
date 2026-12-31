@@ -195,8 +195,8 @@ class Node(ABC):
         """Return the op-specific schema fields for this node.
 
         Returns:
-            ``{"seed", "shape", "distribution"}`` for init nodes, ``{"factor"}`` for scale
-            nodes, and an empty mapping for every other op.
+            The fields the schema requires on this op beyond the common ones, such as
+            ``{"factor"}`` for scale nodes. An empty mapping when there are none.
         """
 
     @abstractmethod
@@ -306,6 +306,172 @@ class Node(ABC):
 
         return CrossProductNode(self, other, name=name, label=label)
 
+    @property
+    def T(self) -> Node:  # noqa: N802 - the NumPy spelling
+        """Return the transpose of this matrix, as one new node per access.
+
+        Returns:
+            A ``transpose`` node of shape ``(n, m)`` for an ``(m, n)`` matrix. Keep a reference
+            rather than writing ``a.T`` twice: each access builds another node.
+
+        Raises:
+            DimensionalityError: If this node is not rank 2.
+        """
+        from frontend.ops.linalg import TransposeNode  # breaks import cycle
+
+        return TransposeNode(self)
+
+    def sqrt(
+        self,
+        *,
+        name: str | None = None,
+        label: str | None = None,
+    ) -> Node:
+        """Return the elementwise square root of this node.
+
+        Args:
+            name: Optional explicit node ID for the resulting node.
+            label: Optional free-form annotation emitted as the schema's ``label``.
+
+        Returns:
+            A ``sqrt`` node of the same shape.
+
+        Raises:
+            ValueError: If ``name`` or ``label`` is not legal.
+        """
+        from frontend.ops.arithmetic import SqrtNode  # breaks import cycle
+
+        return SqrtNode(self, name=name, label=label)
+
+    def cholesky(
+        self,
+        *,
+        name: str | None = None,
+        label: str | None = None,
+    ) -> Node:
+        """Return the lower-triangular Cholesky factor of this matrix.
+
+        Args:
+            name: Optional explicit node ID for the resulting node.
+            label: Optional free-form annotation emitted as the schema's ``label``.
+
+        Returns:
+            A ``cholesky`` node holding ``L`` with ``self = L @ L.T``.
+
+        Raises:
+            DimensionalityError: If this node is not rank 2.
+            ShapeMismatchError: If this node is not square.
+            ValueError: If this node is a raw input that is not positive-definite.
+        """
+        from frontend.ops.linalg import CholeskyNode  # breaks import cycle
+
+        return CholeskyNode(self, name=name, label=label)
+
+    def solve_triangular(
+        self,
+        b: Node,
+        *,
+        transpose: bool = False,
+        name: str | None = None,
+        label: str | None = None,
+    ) -> Node:
+        """Solve ``self x = b``, taking this node as a lower-triangular matrix.
+
+        Args:
+            b: Right-hand side, a vector or a matrix of columns.
+            transpose: Solve ``self.T x = b`` instead.
+            name: Optional explicit node ID for the resulting node.
+            label: Optional free-form annotation emitted as the schema's ``label``.
+
+        Returns:
+            A ``solve_triangular`` node shaped like ``b``.
+
+        Raises:
+            DimensionalityError: If this node is not rank 2, or ``b`` is not rank 1 or 2.
+            ShapeMismatchError: If this node is not square, or the leading extents disagree.
+        """
+        from frontend.ops.linalg import SolveTriangularNode  # breaks import cycle
+
+        return SolveTriangularNode(self, b, transpose, name=name, label=label)
+
+    def slice(
+        self,
+        start: int,
+        stop: int,
+        axis: int = 0,
+        *,
+        name: str | None = None,
+        label: str | None = None,
+    ) -> Node:
+        """Return the half-open range ``[start, stop)`` of this node along one axis.
+
+        Args:
+            start: First index kept.
+            stop: One past the last index kept.
+            axis: Axis to slice.
+            name: Optional explicit node ID for the resulting node.
+            label: Optional free-form annotation emitted as the schema's ``label``.
+
+        Returns:
+            A ``slice`` node.
+
+        Raises:
+            DimensionalityError: If ``axis`` is out of range.
+            ShapeMismatchError: If the bounds are not ``0 <= start < stop <= extent``.
+        """
+        from frontend.ops.structural import SliceNode  # breaks import cycle
+
+        return SliceNode(self, start, stop, axis, name=name, label=label)
+
+    def sort(
+        self,
+        axis: int = 0,
+        *,
+        name: str | None = None,
+        label: str | None = None,
+    ) -> Node:
+        """Return this node sorted in ascending order along one axis.
+
+        Args:
+            axis: Axis to sort along.
+            name: Optional explicit node ID for the resulting node.
+            label: Optional free-form annotation emitted as the schema's ``label``.
+
+        Returns:
+            A ``sort`` node of the same shape.
+
+        Raises:
+            DimensionalityError: If ``axis`` is out of range.
+        """
+        from frontend.ops.ordering import SortNode  # breaks import cycle
+
+        return SortNode(self, axis, name=name, label=label)
+
+    def pct_rank(
+        self,
+        axis: int = 1,
+        *,
+        name: str | None = None,
+        label: str | None = None,
+    ) -> Node:
+        """Return the percentile rank of every element along one axis.
+
+        Args:
+            axis: Axis to rank along. The default ranks each row of a time-by-asset panel.
+            name: Optional explicit node ID for the resulting node.
+            label: Optional free-form annotation emitted as the schema's ``label``.
+
+        Returns:
+            A ``pct_rank`` node of the same shape, with values in ``[0, 1]``.
+
+        Raises:
+            DimensionalityError: If ``axis`` is out of range.
+            ShapeMismatchError: If the ranked axis has length 1.
+        """
+        from frontend.ops.ordering import PctRankNode  # breaks import cycle
+
+        return PctRankNode(self, axis, name=name, label=label)
+
     def __add__(self, other: Node) -> Node:
         """Return an ``add`` node summing this node with another, elementwise.
 
@@ -402,27 +568,33 @@ class Node(ABC):
         """
         return self.__mul__(other)
 
-    def __truediv__(self, other: float) -> Node:
-        """Return a ``scale`` node dividing this node by a scalar constant.
+    def __truediv__(self, other: Node | float) -> Node:
+        """Return an elementwise quotient, or a scaling by the reciprocal of a scalar.
 
-        Scalar divisors only. ``a / b`` between two nodes is ``NotImplemented``: there is no
-        division primitive, deliberately, because division brings division-by-zero -- a runtime
-        concern the engine owns, and one we cannot validate at build time without evaluating the
-        tensor, which the lazy-evaluation contract forbids.
+        Dispatches on the operand type, like :meth:`__mul__`: a :class:`Node` builds a
+        :class:`~frontend.ops.arithmetic.DivideNode`, an ``int`` or ``float`` builds a
+        :class:`~frontend.ops.arithmetic.ScaleNode`.
+
+        **Node over node flipped to divide in v1.3.0.** It was left out because a zero divisor
+        cannot be detected without evaluating the tensor. That is still true, so a zero in the
+        *data* is a runtime anomaly the engine reports, like NaN or infinity, and scripts guard
+        their denominators with a small constant.
 
         Args:
-            other: Scalar divisor.
+            other: Another node, or a real scalar divisor.
 
         Returns:
-            A :class:`~frontend.ops.arithmetic.ScaleNode` scaling by ``1 / other``, or
-            ``NotImplemented`` if ``other`` is not a real scalar.
+            A ``divide`` or ``scale`` node, or ``NotImplemented`` for anything else.
 
         Raises:
-            ZeroDivisionError: If ``other`` is zero.
+            ShapeMismatchError: If ``other`` is a node whose shape differs from this one's.
+            ZeroDivisionError: If ``other`` is the scalar zero or a ``zeros`` input node.
         """
-        from frontend.ops.arithmetic import ScaleNode  # breaks import cycle
+        from frontend.ops.arithmetic import DivideNode, ScaleNode  # breaks import cycle
 
-        if isinstance(other, Node | bool) or not isinstance(other, int | float):
+        if isinstance(other, Node):
+            return DivideNode(self, other)
+        if isinstance(other, bool) or not isinstance(other, int | float):
             return NotImplemented
         return ScaleNode(self, 1.0 / other)
 

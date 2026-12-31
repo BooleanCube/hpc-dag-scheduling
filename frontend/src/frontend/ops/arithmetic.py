@@ -1,4 +1,4 @@
-"""The ``add``, ``multiply``, ``scale``, and ``mod`` nodes."""
+"""The ``add``, ``multiply``, ``scale``, ``mod``, ``divide``, and ``sqrt`` nodes."""
 
 from __future__ import annotations
 
@@ -7,14 +7,17 @@ from typing import ClassVar
 
 from frontend.dtypes import DType, JsonDict, OpName, Shape, promote
 from frontend.node import Node
+from frontend.ops.init_op import InitNode
 from frontend.shapes import (
     describe,
     flops_elementwise,
     flops_mod,
     infer_add,
+    infer_divide,
     infer_mod,
     infer_multiply,
     infer_scale,
+    infer_sqrt,
 )
 
 
@@ -307,6 +310,138 @@ class ScaleNode(Node):
 
     def est_flops(self) -> float:
         """Return one multiply per output element.
+
+        Returns:
+            The output element count.
+        """
+        return flops_elementwise(self._output_shape)
+
+
+class DivideNode(Node):
+    """Elementwise quotient of two tensors of identical shape.
+
+    Division by zero *in the data* is a runtime anomaly the engine reports, because the builder
+    never evaluates a tensor. Scripts guard their denominators with a small constant. The one zero
+    that is visible at build time, a ``zeros`` input used directly as the divisor, is rejected.
+    """
+
+    OP: ClassVar[OpName] = "divide"
+
+    def __init__(
+        self,
+        left: Node,
+        right: Node,
+        *,
+        name: str | None = None,
+        label: str | None = None,
+    ) -> None:
+        """Divide two tensors elementwise.
+
+        Args:
+            left: Dividend.
+            right: Divisor; its shape must equal ``left``'s exactly.
+            name: Optional explicit node ID.
+            label: Optional free-form annotation emitted as the schema's ``label``.
+
+        Raises:
+            ShapeMismatchError: If the operand shapes differ. Broadcasting is unsupported.
+            ZeroDivisionError: If the divisor is a ``zeros`` input node.
+            ValueError: If ``name`` is not a legal node ID.
+        """
+        operands = (left, right)
+        output_shape, dtype = self._infer(operands)
+        super().__init__(operands, output_shape, dtype, name=name, label=label)
+
+    def _infer(self, inputs: tuple[Node, ...]) -> tuple[Shape, DType]:
+        """Resolve the quotient shape and the promoted dtype.
+
+        Args:
+            inputs: The dividend and divisor nodes.
+
+        Returns:
+            The common shape and the promoted dtype.
+
+        Raises:
+            ShapeMismatchError: If the operand shapes differ.
+            ZeroDivisionError: If the divisor is a ``zeros`` input node.
+        """
+        left, right = inputs
+        where = describe(left.display_id, right.display_id)
+        shape = infer_divide(left.output_shape, right.output_shape, where=where)
+        if isinstance(right, InitNode) and right.distribution == "zeros":
+            raise ZeroDivisionError(f"divide: divisor is a 'zeros' input node ({where})")
+        return shape, promote(left.dtype, right.dtype)
+
+    def _payload(self) -> JsonDict:
+        """Return no op-specific fields.
+
+        Returns:
+            An empty mapping; ``divide`` carries only the common node fields.
+        """
+        return {}
+
+    def est_flops(self) -> float:
+        """Return one division per output element.
+
+        Returns:
+            The output element count.
+        """
+        return flops_elementwise(self._output_shape)
+
+
+class SqrtNode(Node):
+    """Elementwise square root. A negative element is a runtime anomaly."""
+
+    OP: ClassVar[OpName] = "sqrt"
+
+    def __init__(
+        self,
+        operand: Node,
+        *,
+        name: str | None = None,
+        label: str | None = None,
+    ) -> None:
+        """Take the square root of a tensor elementwise.
+
+        Args:
+            operand: Tensor of any shape.
+            name: Optional explicit node ID.
+            label: Optional free-form annotation emitted as the schema's ``label``.
+
+        Raises:
+            ValueError: If ``name`` is not a legal node ID.
+        """
+        operands = (operand,)
+        output_shape, dtype = self._infer(operands)
+        super().__init__(operands, output_shape, dtype, name=name, label=label)
+
+    def _infer(self, inputs: tuple[Node, ...]) -> tuple[Shape, DType]:
+        """Resolve the shape and dtype, both inherited from the operand.
+
+        Args:
+            inputs: The single operand node.
+
+        Returns:
+            The operand's shape and dtype, unchanged.
+
+        Raises:
+            DimensionalityError: If the operand rank exceeds the maximum.
+        """
+        (operand,) = inputs
+        where = describe(operand.display_id)
+        shape = infer_sqrt(operand.output_shape, where=where)
+        return shape, operand.dtype
+
+    def _payload(self) -> JsonDict:
+        """Return no op-specific fields.
+
+        Returns:
+            An empty mapping; ``sqrt`` carries only the common node fields.
+        """
+        return {}
+
+    def est_flops(self) -> float:
+        """Return one square root per output element.
 
         Returns:
             The output element count.

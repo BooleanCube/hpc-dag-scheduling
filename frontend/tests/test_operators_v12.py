@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from frontend import AddNode, Graph, InitNode, ModNode, MultiplyNode, Node, ScaleNode
+from frontend import AddNode, DivideNode, Graph, InitNode, ModNode, MultiplyNode, Node, ScaleNode
 from frontend.exceptions import ShapeMismatchError
 from frontend.math import multiplies
 from frontend.math import pow as tpow
@@ -200,11 +200,10 @@ class TestPowOperator:
         assert set(ops) == {"init", "multiply"}
 
 
-class TestDivisionStillRejected:
-    def test_node_divided_by_node_is_a_type_error(self, m22: Node) -> None:
-        """No division primitive exists; division-by-zero is unvalidatable at build time."""
-        with pytest.raises(TypeError):
-            m22 / InitNode((2, 2), seed=2)  # type: ignore[operator]
+class TestDivision:
+    def test_node_divided_by_node_is_a_divide(self, m22: Node) -> None:
+        """Flipped in v1.3.0: a zero in the data is a runtime anomaly, not a reason to refuse."""
+        assert isinstance(m22 / InitNode((2, 2), seed=2), DivideNode)
 
     def test_scalar_division_still_works(self, m22: Node) -> None:
         assert isinstance(m22 / 4, ScaleNode)

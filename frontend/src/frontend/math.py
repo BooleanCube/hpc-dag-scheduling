@@ -1,6 +1,6 @@
 """Tier-2 composites: ordinary Python functions that build subgraphs of primitives.
 
-Nothing here reaches the wire. A composite emits only the seven primitive ops, so adding one costs
+Nothing here reaches the wire. A composite emits only primitive ops, so adding one costs
 no C++ work, and everything the primitives guarantee still holds: shape inference runs, exceptions
 fire eagerly, and :meth:`frontend.graph.Graph.serialize` sorts and validates the result like any
 other graph.
@@ -9,7 +9,7 @@ Composites are free functions rather than :class:`~frontend.node.Node` methods f
 matters: **a method implies atomicity.** ``x.cross(y)`` is one node, and every other ``Node`` method
 is O(1) in nodes. Putting a thirty-node expansion behind the same syntax would make the two
 indistinguishable at the call site, which is intolerable when DAG topology is the object of study.
-``__pow__`` and ``__mod__`` are the two sanctioned operator exceptions.
+``__sub__`` and ``__pow__`` are the two sanctioned operator exceptions.
 
 Two policies worth knowing before reading further:
 
@@ -25,7 +25,7 @@ parameters, and a topology that changes on numeric coincidence is a poor experim
 node-count formulas below are exact because of this.
 
 **Accuracy: the series composites have no range reduction.** Maclaurin series are accurate only for
-small ``|x|``; argument reduction would need ``floor`` and division primitives that deliberately do
+small ``|x|``; argument reduction would need a ``floor`` primitive, which deliberately does
 not exist. Truncation error is bounded by the first omitted term, ``|x|**P / P!``. At
 ``terms=8`` and ``|x| = 1`` that is about 3e-15 for ``sin``, but at ``|x| = 10`` it is 2.8e+02 --
 the result is not
@@ -122,7 +122,7 @@ def _validate_exponent(n: int) -> None:
 
     Raises:
         ValueError: If ``n`` is a ``bool``, is not an ``int``, or is negative. Negative exponents
-            would need a division primitive (or a matrix inverse), neither of which exists.
+            are left to the caller, who can guard the denominator and divide explicitly.
     """
     if isinstance(n, bool):
         raise ValueError(f"exponent must be an int >= 0, got {n!r}")
@@ -130,8 +130,8 @@ def _validate_exponent(n: int) -> None:
         raise ValueError(f"exponent must be an int >= 0, got {type(n).__name__}")
     if n < 0:
         raise ValueError(
-            f"exponent must be an int >= 0, got {n}; negative exponents need a division "
-            "primitive, which is deliberately out of scope"
+            f"exponent must be an int >= 0, got {n}; for a negative power, divide explicitly "
+            "with a guarded denominator"
         )
 
 
@@ -569,20 +569,18 @@ def _validate_modulus(m: float, *, dtype: DType, allow_inexact: bool) -> float:
 
 
 def matpow(a: Node, n: int, *, label_prefix: str = "matpow") -> Node:
-    """Raise a square matrix to a positive integer power by binary exponentiation.
+    """Raise a square matrix to a non-negative integer power by binary exponentiation.
 
     Emits exactly ``multiplies(n)`` ``dot_product`` nodes -- ``matpow(A, 64)`` is **6** -- in a
     pure serial chain.
 
-    ``n == 0`` is **rejected**, unlike :func:`pow`. The identity matrix is not expressible: the
-    ``init`` distribution enum is ``uniform | normal | zeros | ones``, with no ``eye``, and
-    ``ones((n, n))`` is emphatically not the multiplicative identity. Adding ``"eye"`` would fix
-    one degenerate case at the cost of another C++ code path, so it is recorded as a candidate for
-    a future version rather than smuggled in.
+    ``n == 0`` returns an ``eye`` input, the multiplicative identity. Like ``pow(x, 0)``, the
+    result **does not depend on ``a`` at all**, so ``a`` drops out of the graph when nothing else
+    consumes it.
 
     Args:
         a: Square rank-2 operand.
-        n: Positive integer exponent.
+        n: Non-negative integer exponent.
         label_prefix: Prefix for the ``label`` of every emitted node.
 
     Returns:
@@ -591,7 +589,7 @@ def matpow(a: Node, n: int, *, label_prefix: str = "matpow") -> Node:
     Raises:
         DimensionalityError: If ``a`` is not rank 2.
         ShapeMismatchError: If ``a`` is rank 2 but not square.
-        ValueError: If ``n`` is negative, or is zero (no identity matrix is expressible).
+        ValueError: If ``n`` is negative or not an ``int``.
     """
     # Shape first, and rank before squareness: a caller who passed a vector wants to hear "this
     # needs a matrix", not "this needs to be square". Same ordering rationale as cross_product.
@@ -608,9 +606,8 @@ def matpow(a: Node, n: int, *, label_prefix: str = "matpow") -> Node:
 
     _validate_exponent(n)
     if n == 0:
-        raise ValueError(
-            "matpow: exponent 0 would need an identity matrix, which the init distribution enum "
-            "cannot express (no 'eye'); ones((n, n)) is not the multiplicative identity"
+        return InitNode(
+            shape, seed=0, dtype=a.dtype, distribution="eye", label=f"{label_prefix}/eye"
         )
     return _binexp(
         a,

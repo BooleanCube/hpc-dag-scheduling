@@ -158,14 +158,14 @@ class TestMalformedJson:
 class TestSchemaViolations:
     def test_bad_op_is_rejected(self, tmp_path: Path) -> None:
         document = valid_dag_document()
-        document["nodes"][2]["op"] = "transpose"
+        document["nodes"][2]["op"] = "not_an_op"
         with pytest.raises(DagValidationError) as excinfo:
             validate_dag_file(write(tmp_path, document))
         assert excinfo.value.problems
 
     def test_error_carries_a_json_pointer_path(self, tmp_path: Path) -> None:
         document = valid_dag_document()
-        document["nodes"][2]["op"] = "transpose"
+        document["nodes"][2]["op"] = "not_an_op"
         with pytest.raises(DagValidationError) as excinfo:
             validate_dag_file(write(tmp_path, document))
         paths = [pointer for pointer, _ in excinfo.value.problems]
@@ -208,7 +208,7 @@ class TestSchemaViolations:
     def test_multiple_problems_are_all_reported(self, tmp_path: Path) -> None:
         """One error per run would mean N runs to fix N problems."""
         document = valid_dag_document()
-        document["nodes"][0]["op"] = "transpose"
+        document["nodes"][0]["op"] = "not_an_op"
         document["metadata"]["ordering"] = "insertion"
         del document["outputs"]
         with pytest.raises(DagValidationError) as excinfo:
@@ -217,7 +217,7 @@ class TestSchemaViolations:
 
     def test_problem_order_is_stable(self, tmp_path: Path) -> None:
         document = valid_dag_document()
-        document["nodes"][0]["op"] = "transpose"
+        document["nodes"][0]["op"] = "not_an_op"
         document["metadata"]["ordering"] = "insertion"
         path = write(tmp_path, document)
         first = _problems(path)

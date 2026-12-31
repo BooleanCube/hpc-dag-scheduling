@@ -105,6 +105,8 @@ def evaluate(document: Document, overrides: dict[str, Array]) -> dict[str, Array
                     env[key] = np.ones(shape, dtype=node["dtype"])
                 elif dist == "zeros":
                     env[key] = np.zeros(shape, dtype=node["dtype"])
+                elif dist == "eye":
+                    env[key] = np.eye(shape[0], dtype=node["dtype"])
                 else:
                     rng = np.random.default_rng(node["seed"])
                     drawn = (
@@ -128,6 +130,33 @@ def evaluate(document: Document, overrides: dict[str, Array]) -> dict[str, Array
             env[key] = left @ env[node["inputs"][1]]
         elif op == "cross_product":
             env[key] = np.cross(left, env[node["inputs"][1]])
+        elif op == "transpose":
+            env[key] = left.T
+        elif op == "divide":
+            env[key] = left / env[node["inputs"][1]]
+        elif op == "sqrt":
+            env[key] = np.sqrt(left)
+        elif op == "cholesky":
+            env[key] = np.linalg.cholesky(left)
+        elif op == "solve_triangular":
+            # tril first: the contract says only the lower triangle of L is read.
+            lower = np.tril(left)
+            matrix = lower.T if node["transpose"] else lower
+            env[key] = np.linalg.solve(matrix, env[node["inputs"][1]])
+        elif op == "slice":
+            window = [slice(None)] * left.ndim
+            window[node["axis"]] = slice(node["start"], node["stop"])
+            env[key] = left[tuple(window)]
+        elif op == "concat":
+            env[key] = np.concatenate([env[ref] for ref in node["inputs"]], axis=node["axis"])
+        elif op == "sort":
+            env[key] = np.sort(left, axis=node["axis"])
+        elif op == "pct_rank":
+            axis = node["axis"]
+            # argsort of a stable argsort is each element's position in the sorted order.
+            order = np.argsort(left, axis=axis, kind="stable")
+            position = np.argsort(order, axis=axis, kind="stable")
+            env[key] = (position / (left.shape[axis] - 1)).astype(node["dtype"])
         else:  # pragma: no cover - the op enum is closed
             raise AssertionError(f"unhandled op {op!r}")
     return env
@@ -694,7 +723,7 @@ class TestExpansionHygiene:
 
     def test_every_expansion_declares_the_current_wire_version(self) -> None:
         for output in self._catalogue().values():
-            assert serialize(output)["metadata"]["schema_version"] == "1.2.0"
+            assert serialize(output)["metadata"]["schema_version"] == "1.3.0"
 
     def test_expansions_emit_only_primitive_ops(self, validator: Draft202012Validator) -> None:
         """A composite must never appear on the wire; the engine implements primitives only."""
@@ -899,7 +928,6 @@ class TestScalarArgumentErrorsAreNotBuildErrors:
             ("powmod m=inf", lambda: powmod(InitNode((3,), seed=1), 3, float("inf"))),
             ("powmod m=nan", lambda: powmod(InitNode((3,), seed=1), 3, float("nan"))),
             ("powmod m too big", lambda: powmod(InitNode((3,), seed=1), 3, 1e9)),
-            ("matpow n=0", lambda: matpow(InitNode((3, 3), seed=1), 0)),
             ("matpow n=-2", lambda: matpow(InitNode((3, 3), seed=1), -2)),
         ],
     )
@@ -915,9 +943,12 @@ class TestScalarArgumentErrorsAreNotBuildErrors:
             powmod(InitNode((3,), seed=1), 3, True)
         assert not isinstance(excinfo.value, DagBuildError)
 
-    def test_matpow_zero_names_the_identity_matrix_reason(self) -> None:
-        with pytest.raises(ValueError, match="identity matrix"):
-            matpow(InitNode((3, 3), seed=1), 0)
+    def test_matpow_zero_is_an_identity_input(self) -> None:
+        """Flipped in v1.3.0: the ``eye`` distribution made the identity expressible."""
+        result = matpow(InitNode((3, 3), seed=1), 0)
+        assert isinstance(result, InitNode)
+        assert result.distribution == "eye"
+        assert result.output_shape == (3, 3)
 
 
 class TestMatpowShapeValidation:
@@ -952,9 +983,9 @@ class TestMigrationCompleteness:
     """No stale claim from v1.0.0 or v1.1.0 may survive in code, tests, or docstrings."""
 
     def test_the_wire_version_is_current_everywhere(self) -> None:
-        assert SCHEMA_VERSION == "1.2.0"
+        assert SCHEMA_VERSION == "1.3.0"
         document = serialize(sin(InitNode((3,), seed=1), terms=3))
-        assert document["metadata"]["schema_version"] == "1.2.0"
+        assert document["metadata"]["schema_version"] == "1.3.0"
 
     def test_node_times_node_builds_a_multiply_rather_than_raising(self) -> None:
         """The v1.1.0 behaviour was ``TypeError``; v1.2.0 flipped it."""
@@ -1068,7 +1099,7 @@ class TestCrossProjectContract:
     def test_earlier_era_documents_still_validate(
         self, validator: Draft202012Validator, version: str
     ) -> None:
-        """1.2.0 is additive, so every older document must remain legal."""
+        """1.3.0 is additive, so every older document must remain legal."""
         document = {
             "metadata": {
                 "schema_version": version,
@@ -1112,7 +1143,7 @@ class TestCrossProjectContract:
         document = serialize(InitNode((4,), seed=1) @ InitNode((4,), seed=2), dag_id="legacy-r0")
         assert_conforms(validator, document)
 
-    def test_the_op_enum_gained_exactly_two_members(self, validator: Draft202012Validator) -> None:
+    def test_the_op_enum_gained_exactly_nine_members(self, validator: Draft202012Validator) -> None:
         enum = validator.schema["$defs"]["node"]["properties"]["op"]["enum"]  # type: ignore[index]
         assert set(enum) == {
             "init",
@@ -1122,4 +1153,13 @@ class TestCrossProjectContract:
             "mod",
             "dot_product",
             "cross_product",
+            "transpose",
+            "divide",
+            "sqrt",
+            "cholesky",
+            "solve_triangular",
+            "slice",
+            "concat",
+            "sort",
+            "pct_rank",
         }

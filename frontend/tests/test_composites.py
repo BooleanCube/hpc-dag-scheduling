@@ -449,16 +449,19 @@ class TestMatpow:
         a = InitNode((4, 4), seed=1)
         assert depth(matpow(a, 64)) == 6
 
-    def test_exponent_zero_is_rejected(self) -> None:
-        """No identity matrix is expressible: the distribution enum has no 'eye'."""
-        a = InitNode((4, 4), seed=1)
-        with pytest.raises(ValueError, match="identity matrix"):
-            matpow(a, 0)
+    def test_exponent_zero_is_an_identity_input(self) -> None:
+        """Flipped in v1.3.0: ``eye`` exists, so A**0 no longer has to be rejected."""
+        result = matpow(InitNode((4, 4), seed=1, dtype="float32"), 0)
+        assert isinstance(result, InitNode)
+        assert result.distribution == "eye"
+        assert result.output_shape == (4, 4)
+        assert result.dtype == "float32"
 
-    def test_zero_rejection_mentions_the_enum_gap(self) -> None:
-        a = InitNode((4, 4), seed=1)
-        with pytest.raises(ValueError, match="eye"):
-            matpow(a, 0)
+    def test_exponent_zero_does_not_mention_the_operand(self) -> None:
+        a = InitNode((4, 4), seed=1, name="a")
+        document = Graph([matpow(a, 0)], dag_id="m").serialize(include_timestamp=False)
+        assert [n["op"] for n in document["nodes"]] == ["init"]
+        assert document["nodes"][0]["label"] == "matpow/eye"
 
     def test_negative_exponent_is_rejected(self) -> None:
         a = InitNode((4, 4), seed=1)

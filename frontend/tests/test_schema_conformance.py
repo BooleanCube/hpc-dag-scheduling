@@ -197,7 +197,7 @@ def _matpow_large() -> Graph:
 
 
 def _every_op() -> Graph:
-    """Build one graph touching all seven ops in the enum."""
+    """Build one graph touching all seven ops of the v1.2.0 enum."""
     m = InitNode((3, 3), seed=1)
     u = InitNode((3,), seed=2)
     v = InitNode((3,), seed=3)
@@ -266,7 +266,7 @@ class TestSchemaItself:
         init_branch = schema["$defs"]["node"]["allOf"][0]["then"]
         assert "output_shape" not in init_branch["properties"]
 
-    def test_op_enum_carries_the_v12_primitives(self, schema: dict[str, Any]) -> None:
+    def test_op_enum_carries_every_primitive(self, schema: dict[str, Any]) -> None:
         assert schema["$defs"]["node"]["properties"]["op"]["enum"] == [
             "init",
             "add",
@@ -275,6 +275,15 @@ class TestSchemaItself:
             "mod",
             "dot_product",
             "cross_product",
+            "transpose",
+            "divide",
+            "sqrt",
+            "cholesky",
+            "solve_triangular",
+            "slice",
+            "concat",
+            "sort",
+            "pct_rank",
         ]
 
     def test_modulus_is_constrained_positive(self, schema: dict[str, Any]) -> None:
@@ -283,11 +292,11 @@ class TestSchemaItself:
     def test_emitted_version_matches_the_contract_major(self) -> None:
         assert SCHEMA_VERSION.split(".")[0] == "1"
 
-    def test_builder_targets_1_2_0(self) -> None:
-        assert SCHEMA_VERSION == "1.2.0"
+    def test_builder_targets_1_3_0(self) -> None:
+        assert SCHEMA_VERSION == "1.3.0"
 
     def test_metadata_declares_the_targeted_version(self) -> None:
-        assert _matmul_chain().serialize()["metadata"]["schema_version"] == "1.2.0"
+        assert _matmul_chain().serialize()["metadata"]["schema_version"] == "1.3.0"
 
     def test_vector_vector_dot_serializes_an_empty_output_shape(self) -> None:
         document = _rank_zero_dot().serialize()
@@ -323,7 +332,7 @@ class TestValidatorBites:
 
     def test_rejects_an_unknown_op(self, assert_conforms: Conforms) -> None:
         document = _matmul_chain().serialize()
-        document["nodes"][2]["op"] = "transpose"
+        document["nodes"][2]["op"] = "not_an_op"
         with pytest.raises(AssertionError):
             assert_conforms(document)
 

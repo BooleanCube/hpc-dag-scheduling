@@ -8,13 +8,30 @@ JSON strings the schema expects, ``mypy --strict`` checks them at call sites wit
 from typing import Any, Literal
 
 DType = Literal["float32", "float64"]
-Distribution = Literal["uniform", "normal", "zeros", "ones"]
-OpName = Literal["init", "add", "multiply", "scale", "mod", "dot_product", "cross_product"]
+Distribution = Literal["uniform", "normal", "zeros", "ones", "eye"]
+OpName = Literal[
+    "init",
+    "add",
+    "multiply",
+    "scale",
+    "mod",
+    "dot_product",
+    "cross_product",
+    "transpose",
+    "divide",
+    "sqrt",
+    "cholesky",
+    "solve_triangular",
+    "slice",
+    "concat",
+    "sort",
+    "pct_rank",
+]
 Shape = tuple[int, ...]
 JsonDict = dict[str, Any]
 
 DTYPES: frozenset[str] = frozenset({"float32", "float64"})
-DISTRIBUTIONS: frozenset[str] = frozenset({"uniform", "normal", "zeros", "ones"})
+DISTRIBUTIONS: frozenset[str] = frozenset({"uniform", "normal", "zeros", "ones", "eye"})
 UINT64_MAX: int = 18_446_744_073_709_551_615
 MAX_RANK: int = 8
 

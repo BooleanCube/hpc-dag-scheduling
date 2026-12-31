@@ -45,22 +45,25 @@ class InitNode(Node):
         """Declare a randomly initialized source tensor.
 
         Validation runs in a fixed order -- shape presence, rank, extents, seed presence,
-        seed range, then enums -- so error messages are deterministic and testable.
+        seed range, enums, then the ``eye`` shape rule -- so error messages are deterministic and
+        testable.
 
         Args:
             shape: Tensor extents; every entry must be a positive integer. Rank 0 to 8. Rank 0
                 (``()``) is legal as of v1.2.0: the elementwise ``multiply`` and ``mod`` ops
                 consume rank-0 operands, and the composite expansions need a rank-0 constant
                 for terms like ``cos(u @ v)``'s ``x**0``.
-            seed: PRNG seed in ``[0, 2**64)``. Required even for the ``zeros`` and ``ones``
-                distributions, which ignore it, so the engine needs no conditional logic.
+            seed: PRNG seed in ``[0, 2**64)``. Required even for the ``zeros``, ``ones``, and
+                ``eye`` distributions, which ignore it, so the engine needs no conditional logic.
             dtype: Element type of the buffer.
-            distribution: PRNG distribution used to fill the tensor.
+            distribution: PRNG distribution used to fill the tensor. ``eye`` is the identity
+                matrix and needs a square rank-2 shape.
             name: Optional explicit node ID.
             label: Optional free-form annotation emitted as the schema's ``label``.
 
         Raises:
-            UninitializedNodeError: If ``shape`` or ``seed`` is missing or invalid.
+            UninitializedNodeError: If ``shape`` or ``seed`` is missing or invalid, or
+                ``distribution`` is ``eye`` and ``shape`` is not square and rank 2.
             ValueError: If ``dtype``, ``distribution``, or ``name`` is not a legal value.
         """
         who = f"InitNode '{peek_provisional_id(InitNode.OP, name)}'"
@@ -90,6 +93,10 @@ class InitNode(Node):
         if distribution not in DISTRIBUTIONS:
             raise ValueError(
                 f"{who}: distribution must be one of {sorted(DISTRIBUTIONS)}, got {distribution!r}"
+            )
+        if distribution == "eye" and (len(extents) != 2 or extents[0] != extents[1]):
+            raise UninitializedNodeError(
+                f"{who}: an 'eye' distribution needs a square rank-2 shape, got {extents}"
             )
 
         self._shape: Shape = extents

@@ -16,6 +16,8 @@ Example:
     ['scale_3']
 """
 
+from collections.abc import Sequence
+
 from frontend.dtypes import Distribution, DType, OpName, Shape
 from frontend.emit import emit
 from frontend.exceptions import (
@@ -30,12 +32,21 @@ from frontend.math import cos, cosh, exp, matpow, powmod, sin, sinh
 from frontend.node import Node
 from frontend.ops import (
     AddNode,
+    CholeskyNode,
+    ConcatNode,
     CrossProductNode,
+    DivideNode,
     DotProductNode,
     InitNode,
     ModNode,
     MultiplyNode,
+    PctRankNode,
     ScaleNode,
+    SliceNode,
+    SolveTriangularNode,
+    SortNode,
+    SqrtNode,
+    TransposeNode,
 )
 
 
@@ -60,15 +71,37 @@ def cross(left: Node, right: Node, *, name: str | None = None) -> Node:
     return CrossProductNode(left, right, name=name)
 
 
+def concat(nodes: Sequence[Node], axis: int = 0, *, name: str | None = None) -> Node:
+    """Return two or more nodes joined along one axis.
+
+    Args:
+        nodes: Two or more nodes, equal in shape except along ``axis``.
+        axis: Axis to join along.
+        name: Optional explicit node ID for the resulting node.
+
+    Returns:
+        A ``concat`` node.
+
+    Raises:
+        ValueError: If there are fewer than 2 nodes.
+        DimensionalityError: If ``axis`` is out of range, or the ranks differ.
+        ShapeMismatchError: If the shapes differ anywhere except along ``axis``.
+    """
+    return ConcatNode(nodes, axis, name=name)
+
+
 __all__ = [
     "SCHEMA_VERSION",
     "AddNode",
+    "CholeskyNode",
+    "ConcatNode",
     "CrossProductNode",
     "CyclicDependencyError",
     "DType",
     "DagBuildError",
     "DimensionalityError",
     "Distribution",
+    "DivideNode",
     "DotProductNode",
     "Graph",
     "InitNode",
@@ -76,10 +109,17 @@ __all__ = [
     "MultiplyNode",
     "Node",
     "OpName",
+    "PctRankNode",
     "ScaleNode",
     "Shape",
     "ShapeMismatchError",
+    "SliceNode",
+    "SolveTriangularNode",
+    "SortNode",
+    "SqrtNode",
+    "TransposeNode",
     "UninitializedNodeError",
+    "concat",
     "cos",
     "cosh",
     "cross",

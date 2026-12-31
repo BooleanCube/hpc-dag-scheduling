@@ -24,13 +24,15 @@ from frontend.dtypes import JsonDict
 from frontend.exceptions import CyclicDependencyError
 from frontend.node import Node
 
-SCHEMA_VERSION: Final[str] = "1.2.0"
+SCHEMA_VERSION: Final[str] = "1.3.0"
 """Version of ``/shared/dag_schema.json`` this builder targets.
 
 1.1.0 widened ``shape`` to allow the empty array, which is what makes a vector-vector
 ``dot_product`` (a rank-0 result) representable on the wire. 1.2.0 added the ``multiply`` and
 ``mod`` ops and lifted the rank-1 floor on ``init``, whose justification -- that nothing could
-consume a rank-0 source -- the elementwise ops invalidated.
+consume a rank-0 source -- the elementwise ops invalidated. 1.3.0 added the ``transpose``,
+``divide``, ``sqrt``, ``cholesky``, ``solve_triangular``, ``slice``, ``concat``, ``sort``, and
+``pct_rank`` ops and the ``eye`` distribution.
 """
 
 DAG_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
