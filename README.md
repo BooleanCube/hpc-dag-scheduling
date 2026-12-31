@@ -557,8 +557,11 @@ flowchart LR
 | Layout | `slice`, `concat` |
 | Ordering | `sort`, `pct_rank` |
 
-Larger functions, such as `exp`, `rolling_corr`, and `solve_spd`, are Python functions that expand into
-these operations. See the [library reference](frontend/README.md).
+About 90 larger functions, such as `exp`, `rolling_corr`, `regress`, and `black_scholes`, expand into
+these operations. See the [guide to writing workloads](frontend/README.md).
+
+**Inputs.** A workload contains no data. Each input is an `init` operation with a shape and a random
+seed, and the engine generates its values on the cluster, so nothing large is ever uploaded.
 
 **Separation of responsibilities.** Python validates the DAG but performs none of its mathematics. The
 engine performs the mathematics but does not validate logic. Mismatched shapes, circular dependencies,

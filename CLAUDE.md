@@ -29,7 +29,7 @@ Run from the repository root unless a `cd` is shown. Use `uv` for everything. Ne
 ```bash
 uv sync --all-packages --all-groups                       # set up
 
-(cd frontend && uv run pytest && uv run ruff check . && uv run ruff format src tests && uv run mypy .)
+(cd frontend && uv run pytest && uv run ruff check . ../workloads && uv run ruff format . ../workloads && uv run mypy .)
 (cd hpcctl   && uv run pytest && uv run ruff check . && uv run ruff format .         && uv run mypy .)
 
 uv run python workloads/tiny_allops_001.py                # print one DAG as JSON
@@ -59,22 +59,22 @@ If the engine hits a logic error, that is a `frontend` bug.
 - **Lazy math, immediate checks.** `a + b` computes nothing, but a bad shape fails on that line.
 - **Nodes do not belong to a graph.** `Graph([outputs], dag_id=...)` walks back from the outputs and drops anything unused.
 - **Primitives and composites.** A primitive is one node and one C++ kernel. A composite is a Python function that expands into primitives and costs no C++ work. **Prefer composites.**
-- **A method or operator is one node. A function may be many.** Exceptions: `a - b` is 2 nodes, and `a ** n` expands.
-- **No broadcasting.** Shapes must match exactly. To spread a column `w` of shape `(N, 1)` across `K` columns, use `w @ InitNode((1, K), seed=..., distribution="ones")`.
-- **Inputs are seeds, not data.** Every input node needs a `seed`, even `zeros`, `ones` and `eye`. Random inputs in one workload must use different seeds, or their data is identical.
+- **Operators for arithmetic, `x[2:5]` for slices, `.T`, and functions for everything else.** `frontend/README.md` lists every function with its exact node count. Numbers work with every operator, but `a + 2` is 3 nodes and `a * 2` is 1.
+- **No broadcasting.** Shapes must match exactly. To spread a column `w` of shape `(N, 1)` across `K` columns, use `expand(w, K, axis=1)`.
+- **Inputs are seeds, not data.** `init(shape, seed=...)` is an operation that the engine runs. `zeros`, `ones`, `eye` and `constant` need no seed. Random inputs in one workload must use different seeds, or their data is identical.
 - **Output is deterministic.** Use `include_timestamp=False` for byte-stable JSON.
 - **`est_flops` counts operations. It is not a time.** It ignores memory bandwidth, cache and dtype.
-- **`sin`, `cos` and `exp` are Taylor series** with no range reduction. They are accurate only for small inputs.
+- **`maclaurin` is a raw Taylor series**, accurate only for small inputs. `exp`, `log`, `sin` and the others reduce their argument first and state their accuracy.
 
 ## Changing things
 
-**Add a composite:** build it from primitives, document its exact node count, and test shape, node count and numeric result.
+**Add a composite:** write it in the matching module of `frontend/src/frontend/composites/`, decorate it with `@composite`, and state its exact node count in the docstring. Export it, add it to `CATALOGUE` in `frontend/tests/test_composites.py` and to the tables in `frontend/README.md`, and test its result against NumPy. Tests fail until all of these are done.
 
 **Add a primitive:** first confirm that no composite can do the job, since each one costs a C++ kernel. Then update all of these together:
 
 1. `shared/dag_schema.json`: the `op` enum, its fields, an `if/then` block that forbids those fields on other operations, engine semantics, and a minor version bump
-2. `frontend`: `OpName`, the node class, the shape rule, the cost function, exports, `SCHEMA_VERSION`
-3. The NumPy evaluators in the tests, plus a rejection test for each way it can be misused
+2. `frontend`: `OpName`, one function in `primitives.py` with its checks, shape and cost, the export, and `SCHEMA_VERSION`
+3. `frontend/tests/numpy_engine.py`, plus a rejection test for each way it can be misused
 4. The operation tables in the READMEs
 
 **Add a workload:**

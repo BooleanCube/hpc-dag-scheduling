@@ -24,8 +24,8 @@ so traces, Slurm logs, and `results/<job id>/` artifacts correlate by name.
 
 | Workload | Graph | Tensors | Measures |
 | ---- | ----- | ------- | -------- |
-| `tiny_allops_001` | 10 nodes | (8,8), (3,) | smoke test: the 7 original primitives, mixed dtypes |
-| `tiny_allops_002` | 19 nodes | (6,4), (4,4) | smoke test: the 9 primitives added in schema 1.3.0, and `eye` |
+| `tiny_allops_001` | 10 nodes | (8,8), (3,) | smoke test: arithmetic and products, mixed dtypes |
+| `tiny_allops_002` | 19 nodes | (6,4), (4,4) | smoke test: linear algebra, layout and ordering, and `eye` |
 | `micro_chain_001` | 13 nodes | (16,) | serial chain: per-node + MPI overhead floor |
 | `micro_fanout_001` | 48 nodes | (64,) | fan-out placement, small-message reduction |
 | `wide_uniform_001` | 191 nodes | (128,128) | uniform independent chains — round-robin's best case |
@@ -79,7 +79,7 @@ graph. Flops are the sum of the `est_flops` hints: an operation count, not a tim
 | `quant_covariance_001` | covariance at four half-lives | shared products, then overlapping reductions of full-size matrices | 192 | 3.5e10 |
 | `quant_xsection_001` | daily cross-sectional regressions | hundreds of independent tiny pipelines, then one gather | 3,335 | 5.9e8 |
 | `quant_signals_001` | a library of formulaic signals | irregular, high fan-out, repeated all-to-all exchanges | 3,452 | 3.7e8 |
-| `quant_ridge_sweep_001` | walk-forward ridge regression | large shared hubs feeding many solves | 915 | 1.3e10 |
+| `quant_ridge_sweep_001` | walk-forward ridge regression | large shared hubs feeding many solves | 1,035 | 1.3e10 |
 | `quant_cholesky_001` | a tiled mean-variance solve | wide early, narrow late, with a dominant critical path | 607 | 2.3e10 |
 | `quant_montecarlo_var_001` | portfolio loss simulation | one broadcast, wide independent work, one gather and a global sort | 313 | 3.5e10 |
 | `quant_pca_001` | statistical factors | wide phases separated by narrow synchronization points | 324 | 1.0e10 |

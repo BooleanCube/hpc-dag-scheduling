@@ -21,7 +21,7 @@ the contract below, the build layout, and every `hpcctl` default stay valid.
   on the shared filesystem (`/shared/dags/results/<job id>/`). Write timings and telemetry as
   files in cwd — never construct result paths — and `hpcctl result <job id>` downloads them.
 - **Binary lands at `build/bin/engine`** (CMake's `RUNTIME_OUTPUT_DIRECTORY`); `hpcctl deploy`
-  rsyncs `engine/build/` to `/shared/engine/`, and `submit` executes
+  rsyncs `engine/build/bin/` to `/shared/engine/bin/`, and `submit` executes
   `/shared/engine/bin/engine`.
 - **Exit non-zero on failure** (the stand-in uses 2 for a missing `--dag`, 3 for an unreadable
   file, via `MPI_Abort`).
@@ -41,13 +41,13 @@ If the engine ever hits a logical error, that is a bug in `/frontend`, not here.
 
 ## Kernels to implement
 
-The schema's `op` enum is the authoritative list, and each op's description there is normative. The
-first seven ops are `init`, `add`, `multiply`, `scale`, `mod`, `dot_product` and `cross_product`.
-Schema 1.3.0 added one `init` distribution and nine ops:
+The schema's `op` enum is the authoritative list, and each op's description there is normative.
+`add`, `multiply`, `scale`, `mod`, `dot_product` and `cross_product` mean what their names say; `mod`
+is never negative. The others need more care:
 
 | Op | Inputs and fields | Exact semantics |
 | -- | ----------------- | --------------- |
-| `init` with `eye` | square rank-2 `shape` | 1 on the diagonal, 0 elsewhere. The seed is present but ignored |
+| `init` | `seed`, `shape`, `distribution` | Generate the values here; none are transported. `uniform` is on [0, 1), `normal` has mean 0 and variance 1, `eye` is the identity matrix. `zeros`, `ones` and `eye` carry a seed but ignore it. The same seed and shape must give the same values on any number of ranks |
 | `transpose` | `[a]`, rank 2 | Element `(i, j)` of the result is element `(j, i)` of `a` |
 | `divide` | `[a, b]`, same shape | Elementwise `a / b` |
 | `sqrt` | `[a]` | Elementwise square root |
