@@ -1,8 +1,7 @@
-"""Build-time exceptions raised by the DAG builder.
+"""Errors raised while building a DAG.
 
-These cover every logical error the Python layer is responsible for catching. The C++
-engine handles only runtime physics (OOM, MPI deadlocks, schema parse failures, Slurm
-preemption, NaN/Inf), so no DAG that fails one of these checks may reach it.
+These cover every logical error, so that no invalid DAG reaches the engine. Bad arguments that are
+not bad maths, such as an unknown dtype, raise the built-in ``ValueError`` or ``TypeError``.
 """
 
 
@@ -11,16 +10,16 @@ class DagBuildError(Exception):
 
 
 class ShapeMismatchError(DagBuildError):
-    """Operand dimensions do not align for the requested operation."""
+    """Operand dimensions do not line up."""
 
 
 class DimensionalityError(DagBuildError):
-    """Operation was applied to a tensor of the wrong rank."""
-
-
-class CyclicDependencyError(DagBuildError):
-    """Graph contains a cycle and is therefore not a valid DAG."""
+    """An operand has the wrong number of dimensions."""
 
 
 class UninitializedNodeError(DagBuildError):
-    """An ``init`` node is missing its PRNG seed or shape definition."""
+    """An ``init`` node has a missing or invalid seed or shape."""
+
+
+class CyclicDependencyError(DagBuildError):
+    """The graph contains a cycle."""

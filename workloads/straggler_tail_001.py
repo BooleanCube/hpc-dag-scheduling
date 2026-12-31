@@ -1,6 +1,6 @@
 """straggler-tail-001 — seventeen equal tasks: the off-by-one bin-packing probe.
 
-Size class: small graph (~51 nodes), (512,512) matrices (2 MiB each).
+Size class: small graph (85 nodes), (512,512) matrices (2 MiB each).
 
 What it measures: remainder handling. Seventeen identical independent matmul chains do not
 divide evenly by 2, 3, or 4 — some rank always draws one extra task, and the makespan is
@@ -13,7 +13,7 @@ schedulers that react badly to the tail — e.g. migrating the final task mid-fl
 Suggested: -n 2, 3, 4 — compare each run against its ceil(17/n) bound.
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init
 
 
 def chain(index: int) -> Node:
@@ -25,8 +25,8 @@ def chain(index: int) -> Node:
     Returns:
         The head node of the chain.
     """
-    a = InitNode((512, 512), seed=15000 + 2 * index, distribution="normal")
-    b = InitNode((512, 512), seed=15001 + 2 * index, distribution="uniform")
+    a = init((512, 512), seed=15000 + 2 * index, distribution="normal")
+    b = init((512, 512), seed=15001 + 2 * index, distribution="uniform")
     return ((a @ b) * (1.0 / 512.0)) % 5.0
 
 

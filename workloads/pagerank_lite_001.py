@@ -1,6 +1,6 @@
 """pagerank-lite-001 — twelve damped power-iteration steps against one hot 32 MiB matrix.
 
-Size class: small graph (~40 nodes), one (2048,2048) matrix (32 MiB) plus (2048,) vectors.
+Size class: small graph (51 nodes), one (2048,2048) matrix (32 MiB) plus (2048,) vectors.
 
 What it measures: hot-operand placement. Every one of the twelve iterations multiplies the
 CURRENT rank vector (16 KiB) by the SAME link matrix (32 MiB). A scheduler that pins the
@@ -13,12 +13,12 @@ centrality, and any iterative solver with a fixed system matrix.
 Suggested: -n 1, 2, 4 (more instances should NOT help; watch bytes-moved metrics).
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init
 
-matrix = InitNode((2048, 2048), seed=9400, distribution="uniform", name="link_matrix")
-teleport = InitNode((2048,), seed=9401, distribution="ones", name="teleport")
+matrix = init((2048, 2048), seed=9400, distribution="uniform", name="link_matrix")
+teleport = init((2048,), seed=9401, distribution="ones", name="teleport")
 
-rank: Node = InitNode((2048,), seed=9402, distribution="uniform", name="rank0")
+rank: Node = init((2048,), seed=9402, distribution="uniform", name="rank0")
 for _ in range(12):
     rank = ((rank @ matrix) * (0.85 / 2048.0)) + (teleport * (0.15 / 2048.0))
 

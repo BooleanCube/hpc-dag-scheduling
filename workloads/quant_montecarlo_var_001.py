@@ -1,6 +1,6 @@
 """quant-montecarlo-var-001 — simulated portfolio losses and their tail.
 
-Size class: medium graph (~310 nodes), (4096,256) scenario blocks, 8 MiB each.
+Size class: medium graph (313 nodes), (4096,256) scenario blocks, 8 MiB each.
 
 What it represents: portfolio risk by simulation. Correlated asset moves are drawn from a
 covariance matrix, the portfolio is revalued to second order with its delta and gamma, and the
@@ -15,7 +15,19 @@ into one vector for a global sort that no block can begin early.
 Suggested: -n 1, 2, 4, 8.
 """
 
-from frontend import Graph, InitNode, Node, concat, emit, gram, quantile
+from frontend import (
+    Graph,
+    Node,
+    cholesky,
+    concat,
+    emit,
+    eye,
+    gram,
+    init,
+    ones,
+    quantile,
+    sort,
+)
 
 
 def build(
@@ -38,26 +50,26 @@ def build(
     Returns:
         A graph with two outputs: the VaR, of shape ``(1,)``, and the rank-0 expected shortfall.
     """
-    panel = InitNode((history, assets), seed=25000, distribution="normal", name="history")
-    eye = InitNode((assets, assets), seed=0, distribution="eye", name="eye")
-    factor_t = (gram(panel) / history + eye * 0.01).cholesky().T
-    delta = InitNode((assets,), seed=25001, distribution="normal", name="delta")
-    gamma = InitNode((assets, assets), seed=25002, distribution="normal", name="gamma") * 0.05
-    ones = InitNode((assets,), seed=0, distribution="ones", name="ones")
+    panel = init((history, assets), seed=25000, distribution="normal", name="history")
+    ridge = eye(assets).named("eye") * 0.01
+    factor_t = cholesky(gram(panel) / history + ridge).T
+    delta = init((assets,), seed=25001, distribution="normal", name="delta")
+    gamma = init((assets, assets), seed=25002, distribution="normal", name="gamma") * 0.05
+    each_asset = ones(assets).named("ones")
 
     pnl: list[Node] = []
     for b in range(blocks):
-        draws = InitNode((paths, assets), seed=25100 + b, distribution="normal", name=f"z_{b}")
+        draws = init((paths, assets), seed=25100 + b, distribution="normal", name=f"z_{b}")
         moves = (draws @ factor_t) * 0.01
-        curvature = ((moves @ gamma) * moves) @ ones
+        curvature = ((moves @ gamma) * moves) @ each_asset
         pnl.append(moves @ delta + curvature * 0.5)
 
     # Both statistics read the same global sort.
-    ordered = concat(pnl).sort()
+    ordered = sort(concat(pnl))
     worst = max(1, int(tail * blocks * paths))
-    worst_ones = InitNode((worst,), seed=0, distribution="ones", name="worst_ones")
-    value_at_risk = -quantile(ordered, tail, assume_sorted=True)
-    shortfall = (ordered.slice(0, worst) @ worst_ones) * (-1.0 / worst)
+    worst_ones = ones(worst).named("worst_ones")
+    value_at_risk = -quantile(ordered, tail, is_sorted=True)
+    shortfall = (ordered[:worst] @ worst_ones) * (-1.0 / worst)
     return Graph(
         [value_at_risk, shortfall],
         dag_id="quant-montecarlo-var-001",

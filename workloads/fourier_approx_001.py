@@ -1,6 +1,6 @@
 """fourier-approx-001 — an eight-harmonic Fourier-style series over one signal vector.
 
-Size class: large graph (~150 nodes), (4096,) signal vectors (32 KiB each).
+Size class: large graph (160 nodes), (4096,) signal vectors (32 KiB each).
 
 What it measures: many medium-sized independent subgraphs hanging off one source — the
 signal-processing shape (harmonic decomposition, wavelet banks). Each harmonic k scales the
@@ -13,32 +13,10 @@ about subgraph granularity from ones that see only individual nodes.
 Suggested: -n 2, 4.
 """
 
-from frontend import Graph, InitNode, Node, emit
-from frontend import sin as vsin
+from frontend import Graph, emit, init, maclaurin, sum_tree
 
-
-def sum_tree(nodes: list[Node]) -> Node:
-    """Reduce nodes pairwise so the combine is log-depth rather than a serial chain.
-
-    Args:
-        nodes: Nodes of identical shape to sum.
-
-    Returns:
-        The root of a balanced binary add tree.
-    """
-    layer = list(nodes)
-    while len(layer) > 1:
-        merged = [a + b for a, b in zip(layer[::2], layer[1::2], strict=False)]
-        if len(layer) % 2:
-            merged.append(layer[-1])
-        layer = merged
-    return layer[0]
-
-
-signal = InitNode((4096,), seed=9200, distribution="uniform", name="signal")
-harmonics = [
-    vsin(signal * (0.1 * k), terms=6, label_prefix=f"h{k}") * (1.0 / k) for k in range(1, 9)
-]
+signal = init((4096,), seed=9200, distribution="uniform", name="signal")
+harmonics = [maclaurin("sin", signal * (0.1 * k), terms=6) * (1.0 / k) for k in range(1, 9)]
 
 emit(
     Graph(

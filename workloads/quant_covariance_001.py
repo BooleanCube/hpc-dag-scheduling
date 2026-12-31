@@ -1,6 +1,6 @@
 """quant-covariance-001 — one risk model at four half-lives, blended with a factor model.
 
-Size class: medium graph (~200 nodes), (1024,1024) matrices, 8 MiB each.
+Size class: medium graph (192 nodes), (1024,1024) matrices, 8 MiB each.
 
 What it represents: covariance estimation. A risk desk weights recent returns more heavily than
 old ones, and keeps several half-lives because short ones react quickly and long ones are stable.
@@ -18,7 +18,7 @@ Suggested: -n 1, 2, 4, 8.
 
 from collections.abc import Sequence
 
-from frontend import Graph, InitNode, Node, emit, gram, sum_tree
+from frontend import Graph, Node, emit, eye, gram, init, label, sum_tree
 
 
 def build(
@@ -44,27 +44,25 @@ def build(
         A graph with one ``(assets, assets)`` output per half-life.
     """
     grams = [
-        gram(InitNode((rows, assets), seed=20000 + b, distribution="normal", name=f"x_{b}"))
+        gram(init((rows, assets), seed=20000 + b, distribution="normal", name=f"x_{b}"))
         for b in range(blocks)
     ]
 
-    exposures = InitNode((assets, factors), seed=20100, distribution="normal", name="exposures")
-    factor_returns = InitNode(
+    exposures = init((assets, factors), seed=20100, distribution="normal", name="exposures")
+    factor_returns = init(
         (factor_rows, factors), seed=20101, distribution="normal", name="factor_returns"
     )
-    eye = InitNode((assets, assets), seed=0, distribution="eye", name="eye")
+    identity = eye(assets).named("eye")
     factor_cov = gram(factor_returns) / factor_rows
-    model = (exposures @ factor_cov) @ exposures.T + eye * 0.5
+    model = (exposures @ factor_cov) @ exposures.T + identity * 0.5
     half_model = model * 0.5
 
     outputs: list[Node] = []
     for half_life in half_lives:
         weights = [0.5 ** ((blocks - 1 - b) / half_life) for b in range(blocks)]
         scale = 1.0 / (rows * sum(weights))
-        sample = sum_tree(
-            [g * (w * scale) for g, w in zip(grams, weights, strict=True)],
-            prefix=f"halflife{half_life}",
-        )
+        with label(f"halflife{half_life}"):
+            sample = sum_tree([g * (w * scale) for g, w in zip(grams, weights, strict=True)])
         outputs.append(sample * 0.5 + half_model)
     return Graph(
         outputs,

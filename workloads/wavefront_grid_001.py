@@ -1,6 +1,6 @@
 """wavefront-grid-001 — a 10x10 dependency lattice with breathing parallelism.
 
-Size class: large graph (~120 nodes), (128,128) matrices (128 KiB each).
+Size class: large graph (100 nodes), (128,128) matrices (128 KiB each).
 
 What it measures: frontier tracking. Cell (i,j) needs (i-1,j) and (i,j-1), so the ready set
 sweeps anti-diagonals: width 1, 2, ... 10, ... 2, 1. No static assignment is right for the
@@ -13,7 +13,7 @@ LU-factorization panels.
 Suggested: -n 2, 4 (peak frontier width is 10; speedup should saturate near min(-n, ~4)).
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init
 
 SIDE = 10
 
@@ -22,7 +22,7 @@ for i in range(SIDE):
     row: list[Node] = []
     for j in range(SIDE):
         if i == 0 and j == 0:
-            cell: Node = InitNode((128, 128), seed=9800, distribution="normal", name="corner")
+            cell: Node = init((128, 128), seed=9800, distribution="normal", name="corner")
         elif i == 0:
             cell = row[j - 1] * 1.01
         elif j == 0:

@@ -1,565 +1,221 @@
-"""Node-count and structural tests for the Tier-2 composites.
+"""Tests that hold for every composite: size, labels, dtype, conformance and finite results.
 
-**The node counts here are contractual, not incidental.** ``pow(x, 1024)`` costing exactly ten
-multiply nodes *is* the binary-exponentiation claim, so it is asserted as an equality rather than an
-inequality. The same goes for the series formulas: they are exact only because unit coefficients are
-deliberately not optimized away, so a change that "helpfully" elides a scale by 1.0 must fail here.
-
-Depth is asserted against measured anchors rather than a formula. It has no tidy closed form for the
-series, because the deepest power lands in the last slot of the summation tree and is carried
-unpaired through some levels.
+``CATALOGUE`` lists each public composite with the number of nodes its docstring promises, on inputs
+``x`` and ``y`` of 40 rows by 5 columns. A new composite fails here until it is added.
 """
 
 from collections.abc import Callable
+from typing import Any
 
+import numpy as np
 import pytest
-
-from frontend import Graph, InitNode, Node, cos, cosh, exp, matpow, powmod, sin, sinh
-from frontend.exceptions import DimensionalityError, ShapeMismatchError
-from frontend.math import multiplies, safe_modulus_limit
-from frontend.math import pow as tpow
-
-Series = Callable[..., Node]
-
-
-def emitted(build: Callable[..., Node], *, shape: tuple[int, ...] = (3,)) -> int:
-    """Count the nodes a composite adds, excluding its operand.
-
-    Args:
-        build: Callable taking the operand node and returning the result node. Typed loosely
-            so call sites may bind loop variables as lambda defaults.
-        shape: Shape of the operand.
-
-    Returns:
-        The number of nodes the composite emitted.
-    """
-    x = InitNode(shape, seed=1)
-    nodes = Graph([build(x)], dag_id="c").nodes()
-    return len(nodes) - (1 if x in nodes else 0)
-
-
-def depth(output: Node) -> int:
-    """Return the longest path from any source to ``output``.
-
-    Args:
-        output: Node to measure to.
-
-    Returns:
-        Edge count of the longest input chain.
-    """
-    memo: dict[int, int] = {}
-
-    def walk(node: Node) -> int:
-        if id(node) in memo:
-            return memo[id(node)]
-        memo[id(node)] = 0 if not node.inputs else 1 + max(walk(i) for i in node.inputs)
-        return memo[id(node)]
-
-    return walk(output)
-
-
-class TestSeriesNodeCounts:
-    """The measured tables from the design, asserted exactly for N = 1..8."""
-
-    @pytest.mark.parametrize(
-        ("name", "fn", "expected"),
-        [
-            ("sin", sin, [1, 5, 8, 11, 14, 17, 20, 23]),
-            ("sinh", sinh, [1, 5, 8, 11, 14, 17, 20, 23]),
-            ("cos", cos, [2, 5, 8, 11, 14, 17, 20, 23]),
-            ("cosh", cosh, [2, 5, 8, 11, 14, 17, 20, 23]),
-            ("exp", exp, [2, 4, 7, 10, 13, 16, 19, 22]),
-        ],
-    )
-    def test_measured_table(self, name: str, fn: Series, expected: list[int]) -> None:
-        got = [emitted(lambda x, n=n, fn=fn: fn(x, terms=n)) for n in range(1, 9)]
-        assert got == expected
-
-    @pytest.mark.parametrize("fn", [sin, sinh], ids=["sin", "sinh"])
-    @pytest.mark.parametrize("terms", range(2, 12))
-    def test_odd_formula_is_3n_minus_1(self, fn: Series, terms: int) -> None:
-        assert emitted(lambda x, fn=fn, t=terms: fn(x, terms=t)) == 3 * terms - 1
-
-    @pytest.mark.parametrize("fn", [cos, cosh], ids=["cos", "cosh"])
-    @pytest.mark.parametrize("terms", range(2, 12))
-    def test_even_formula_is_3n_minus_1(self, fn: Series, terms: int) -> None:
-        assert emitted(lambda x, fn=fn, t=terms: fn(x, terms=t)) == 3 * terms - 1
-
-    @pytest.mark.parametrize("terms", range(2, 12))
-    def test_exp_formula_is_3n_minus_2(self, terms: int) -> None:
-        assert emitted(lambda x, t=terms: exp(x, terms=t)) == 3 * terms - 2
-
-    def test_sin_terms_10_is_29_nodes(self) -> None:
-        """The headline 'a sine expands into many nodes' figure."""
-        assert emitted(lambda x: sin(x, terms=10)) == 29
-
-    def test_unit_coefficients_are_not_elided(self) -> None:
-        """sin(x, terms=1) still emits a scale by exactly 1.0; the formulas depend on it."""
-        x = InitNode((3,), seed=1)
-        document = Graph([sin(x, terms=1)], dag_id="one").serialize(include_timestamp=False)
-        scales = [n for n in document["nodes"] if n["op"] == "scale"]
-        assert len(scales) == 1
-        assert scales[0]["factor"] == 1.0
-
-
-class TestSeriesStructure:
-    def test_default_terms_is_eight(self) -> None:
-        assert emitted(sin) == 3 * 8 - 1
-
-    @pytest.mark.parametrize("fn", [sin, sinh, cos, cosh, exp])
-    def test_shape_is_preserved(self, fn: Series) -> None:
-        x = InitNode((2, 3), seed=1)
-        assert fn(x, terms=4).output_shape == (2, 3)
-
-    @pytest.mark.parametrize("fn", [sin, sinh, cos, cosh, exp])
-    def test_rank_zero_operand_works(self, fn: Series) -> None:
-        """cos(u @ v) is the motivating case for lifting the init rank floor."""
-        u, v = InitNode((3,), seed=1), InitNode((3,), seed=2)
-        assert fn(u @ v, terms=4).output_shape == ()
-
-    @pytest.mark.parametrize("fn", [sin, sinh, cos, cosh, exp])
-    def test_dtype_is_inherited_not_promoted(self, fn: Series) -> None:
-        """Coefficients are folded into scale factors, and a factor never promotes."""
-        x = InitNode((3,), seed=1, dtype="float32")
-        assert fn(x, terms=5).dtype == "float32"
-
-    @pytest.mark.parametrize(("fn", "power_op"), [(cos, "init"), (cosh, "init"), (exp, "init")])
-    def test_even_and_exp_emit_a_ones_node(self, fn: Series, power_op: str) -> None:
-        x = InitNode((3,), seed=1)
-        document = Graph([fn(x, terms=3)], dag_id="ones").serialize(include_timestamp=False)
-        ones = [
-            n for n in document["nodes"] if n["op"] == "init" and n.get("distribution") == "ones"
-        ]
-        assert len(ones) == 1
-        assert ones[0]["shape"] == [3]
-
-    def test_sin_emits_no_ones_node(self) -> None:
-        """Odd parity never needs power 0."""
-        x = InitNode((3,), seed=1)
-        document = Graph([sin(x, terms=3)], dag_id="noones").serialize(include_timestamp=False)
-        assert not [n for n in document["nodes"] if n.get("distribution") == "ones"]
-
-    @pytest.mark.parametrize("fn", [sin, sinh, cos, cosh, exp])
-    def test_every_node_is_labelled_with_the_prefix(self, fn: Series) -> None:
-        x = InitNode((3,), seed=1, name="x")
-        document = Graph([fn(x, terms=4)], dag_id="lbl").serialize(include_timestamp=False)
-        emitted_nodes = [n for n in document["nodes"] if n["id"] != "x"]
-        assert emitted_nodes
-        for node in emitted_nodes:
-            assert node["label"].startswith(f"{fn.__name__}/")
-
-    def test_label_prefix_is_configurable(self) -> None:
-        x = InitNode((3,), seed=1, name="x")
-        document = Graph([sin(x, terms=3, label_prefix="wave")], dag_id="lp").serialize(
-            include_timestamp=False
-        )
-        for node in (n for n in document["nodes"] if n["id"] != "x"):
-            assert node["label"].startswith("wave/")
-
-    def test_labels_stay_within_the_schema_limit(self) -> None:
-        x = InitNode((3,), seed=1)
-        for node in Graph([sin(x, terms=40)], dag_id="long").nodes():
-            if node.label is not None:
-                assert len(node.label) <= 128
-
-    def test_no_cross_call_cse(self) -> None:
-        """sin(x) + cos(x) builds x**2 twice; deliberate for v1."""
-        x = InitNode((3,), seed=1)
-        document = Graph([sin(x, terms=4) + cos(x, terms=4)], dag_id="cse").serialize(
-            include_timestamp=False
-        )
-        pow2_labels = [n for n in document["nodes"] if n.get("label", "").endswith("/pow2")]
-        assert len(pow2_labels) == 2
-
-
-class TestSeriesDepth:
-    """Measured anchors from the design at terms=10."""
-
-    @pytest.mark.parametrize(
-        ("fn", "expected"),
-        [(sin, 13), (sinh, 13), (cos, 12), (cosh, 12), (exp, 11)],
-        ids=["sin", "sinh", "cos", "cosh", "exp"],
-    )
-    def test_depth_anchor(self, fn: Series, expected: int) -> None:
-        x = InitNode((3,), seed=1)
-        assert depth(fn(x, terms=10)) == expected
-
-    def test_series_are_wide_and_shallow_relative_to_pow(self) -> None:
-        """The contrast the composite family exists to provide."""
-        x = InitNode((3,), seed=1)
-        series = sin(x, terms=10)
-        chain = powmod(x, 1024, 97)
-        assert emitted(lambda y: sin(y, terms=10)) == 29
-        assert depth(series) == 13
-        assert emitted(lambda y: powmod(y, 1024, 97)) == 21
-        assert depth(chain) == 21
-
-
-class TestTermsValidation:
-    @pytest.mark.parametrize("fn", [sin, sinh, cos, cosh, exp])
-    def test_zero_terms_is_rejected(self, fn: Series) -> None:
-        with pytest.raises(ValueError, match="int >= 1"):
-            fn(InitNode((3,), seed=1), terms=0)
-
-    @pytest.mark.parametrize("fn", [sin, sinh, cos, cosh, exp])
-    def test_negative_terms_is_rejected(self, fn: Series) -> None:
-        with pytest.raises(ValueError, match="int >= 1"):
-            fn(InitNode((3,), seed=1), terms=-3)
-
-    @pytest.mark.parametrize("fn", [sin, sinh, cos, cosh, exp])
-    def test_bool_terms_is_rejected(self, fn: Series) -> None:
-        """Bool is an int subclass, so terms=True would silently mean terms=1."""
-        with pytest.raises(ValueError, match="int >= 1"):
-            fn(InitNode((3,), seed=1), terms=True)
-
-    @pytest.mark.parametrize("fn", [sin, sinh, cos, cosh, exp])
-    def test_float_terms_is_rejected(self, fn: Series) -> None:
-        with pytest.raises(ValueError, match="int >= 1"):
-            fn(InitNode((3,), seed=1), terms=4.0)
-
-    def test_terms_must_be_keyword_only(self) -> None:
-        """So a bare sin(x, 8) cannot be misread as a second operand."""
-        with pytest.raises(TypeError):
-            sin(InitNode((3,), seed=1), 8)  # type: ignore[call-arg]
-
-    def test_sin_caps_at_85_terms(self) -> None:
-        """Power 2N-1 hits 1/171! and overflows the float range."""
-        x = InitNode((3,), seed=1)
-        assert sin(x, terms=85).output_shape == (3,)
-        with pytest.raises(ValueError, match="not representable"):
-            sin(x, terms=86)
-
-    def test_cos_accepts_86_terms_where_sin_does_not(self) -> None:
-        """Even parity's highest power is 2(N-1), one step behind odd's 2N-1."""
-        x = InitNode((3,), seed=1)
-        assert cos(x, terms=86).output_shape == (3,)
-        with pytest.raises(ValueError, match="not representable"):
-            cos(x, terms=87)
-
-    def test_exp_caps_at_171_terms(self) -> None:
-        x = InitNode((3,), seed=1)
-        assert exp(x, terms=171).output_shape == (3,)
-        with pytest.raises(ValueError, match="not representable"):
-            exp(x, terms=172)
-
-    def test_overflow_message_names_the_term(self) -> None:
-        with pytest.raises(ValueError, match=r"term \d+ needs 1/\d+!"):
-            sin(InitNode((3,), seed=1), terms=86)
-
-
-class TestPow:
-    @pytest.mark.parametrize(
-        ("n", "expected"),
-        [(1, 0), (2, 1), (3, 2), (7, 4), (10, 4), (16, 4), (100, 8), (1024, 10)],
-    )
-    def test_measured_node_counts(self, n: int, expected: int) -> None:
-        assert emitted(lambda x, n=n: tpow(x, n)) == expected
-        assert expected == multiplies(n)
-
-    def test_1024_is_exactly_ten_multiplies(self) -> None:
-        """The whole binary-exponentiation claim, as an equality."""
-        assert emitted(lambda x: tpow(x, 1024)) == 10
-
-    def test_exponent_one_returns_the_operand_itself(self) -> None:
-        x = InitNode((3,), seed=1)
-        assert tpow(x, 1) is x
-
-    def test_exponent_zero_emits_a_lone_ones_node(self) -> None:
-        x = InitNode((3,), seed=1)
-        result = tpow(x, 0)
-        assert result.op == "init"
-        nodes = Graph([result], dag_id="zero").nodes()
-        assert len(nodes) == 1
-
-    def test_exponent_zero_does_not_reference_the_operand(self) -> None:
-        """Documented surprise: a function of x yields a DAG that never mentions x."""
-        x = InitNode((3,), seed=1)
-        assert x not in Graph([tpow(x, 0)], dag_id="zero").nodes()
-
-    def test_exponent_zero_matches_shape_and_dtype(self) -> None:
-        x = InitNode((2, 3), seed=1, dtype="float32")
-        result = tpow(x, 0)
-        assert result.output_shape == (2, 3)
-        assert result.dtype == "float32"
-
-    @pytest.mark.parametrize("n", [-1, -2, -1024])
-    def test_negative_exponent_is_rejected(self, n: int) -> None:
-        with pytest.raises(ValueError, match="int >= 0"):
-            tpow(InitNode((3,), seed=1), n)
-
-    def test_depth_equals_node_count(self) -> None:
-        """A pure serial chain, which is the scheduling-research value."""
-        x = InitNode((3,), seed=1)
-        assert depth(tpow(x, 1024)) == 10
-
-    def test_all_nodes_are_multiplies(self) -> None:
-        x = InitNode((3,), seed=1, name="x")
-        document = Graph([tpow(x, 100)], dag_id="p").serialize(include_timestamp=False)
-        assert [n["op"] for n in document["nodes"] if n["id"] != "x"] == ["multiply"] * 8
-
-    def test_labels_are_prefixed(self) -> None:
-        x = InitNode((3,), seed=1, name="x")
-        document = Graph([tpow(x, 10)], dag_id="p").serialize(include_timestamp=False)
-        for node in (n for n in document["nodes"] if n["id"] != "x"):
-            assert node["label"].startswith("pow/")
-
-    def test_works_on_rank_zero(self) -> None:
-        u, v = InitNode((3,), seed=1), InitNode((3,), seed=2)
-        assert tpow(u @ v, 8).output_shape == ()
-
-    def test_not_exported_at_package_top_level(self) -> None:
-        """`from frontend import pow` would shadow the builtin in the caller's namespace."""
-        import frontend
-
-        assert not hasattr(frontend, "pow")
-        assert "pow" not in frontend.__all__
-
-
-class TestPowmod:
-    @pytest.mark.parametrize(("n", "expected"), [(1, 1), (5, 7), (10, 9), (100, 17), (1024, 21)])
-    def test_measured_node_counts(self, n: int, expected: int) -> None:
-        assert emitted(lambda x, n=n: powmod(x, n, 97)) == expected
-        assert expected == 2 * multiplies(n) + 1
-
-    def test_1024_is_21_nodes(self) -> None:
-        assert emitted(lambda x: powmod(x, 1024, 97)) == 21
-
-    def test_depth_equals_node_count(self) -> None:
-        x = InitNode((3,), seed=1)
-        assert depth(powmod(x, 1024, 97)) == 21
-
-    def test_mod_follows_every_multiply(self) -> None:
-        x = InitNode((3,), seed=1, name="x")
-        document = Graph([powmod(x, 100, 97)], dag_id="pm").serialize(include_timestamp=False)
-        ops = [n["op"] for n in document["nodes"] if n["id"] != "x"]
-        assert ops.count("multiply") == multiplies(100)
-        assert ops.count("mod") == multiplies(100) + 1
-
-    def test_every_multiply_is_immediately_reduced(self) -> None:
-        """Structural check: each multiply's only consumer is a mod."""
-        x = InitNode((3,), seed=1, name="x")
-        document = Graph([powmod(x, 100, 97)], dag_id="pm").serialize(include_timestamp=False)
-        by_id = {n["id"]: n for n in document["nodes"]}
-        consumers: dict[str, list[str]] = {n["id"]: [] for n in document["nodes"]}
-        for node in document["nodes"]:
-            for ref in node.get("inputs", []):
-                consumers[ref].append(node["id"])
-        for node in document["nodes"]:
-            if node["op"] == "multiply":
-                assert all(by_id[c]["op"] == "mod" for c in consumers[node["id"]])
-
-    def test_base_is_reduced_first(self) -> None:
-        x = InitNode((3,), seed=1, name="x")
-        document = Graph([powmod(x, 8, 97)], dag_id="pm").serialize(include_timestamp=False)
-        first = next(n for n in document["nodes"] if n["id"] != "x")
-        assert first["op"] == "mod"
-        assert first["inputs"] == ["x"]
-
-    def test_exponent_zero_is_ones_then_mod(self) -> None:
-        assert emitted(lambda x: powmod(x, 0, 97)) == 2
-        x = InitNode((3,), seed=1)
-        document = Graph([powmod(x, 0, 97)], dag_id="pz").serialize(include_timestamp=False)
-        assert [n["op"] for n in document["nodes"]] == ["init", "mod"]
-
-    def test_negative_exponent_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="int >= 0"):
-            powmod(InitNode((3,), seed=1), -1, 97)
-
-    @pytest.mark.parametrize("m", [0, -1, -97])
-    def test_non_positive_modulus_is_rejected(self, m: float) -> None:
-        with pytest.raises(ValueError, match="strictly positive"):
-            powmod(InitNode((3,), seed=1), 5, m)
-
-    def test_non_integral_modulus_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="integral"):
-            powmod(InitNode((3,), seed=1), 5, 7.5)
-
-    def test_bool_modulus_is_rejected(self) -> None:
-        with pytest.raises(TypeError, match="int or float"):
-            powmod(InitNode((3,), seed=1), 5, True)
-
-    def test_non_finite_modulus_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="finite"):
-            powmod(InitNode((3,), seed=1), 5, float("inf"))
-
-
-class TestPowmodExactnessBound:
-    def test_float64_limit_is_94906266(self) -> None:
-        assert safe_modulus_limit("float64") == 94906266
-
-    def test_float32_limit_is_4097(self) -> None:
-        assert safe_modulus_limit("float32") == 4097
-
-    @pytest.mark.parametrize("dtype", ["float64", "float32"])
-    def test_limit_squared_minus_one_fits(self, dtype: str) -> None:
-        from frontend.math import EXACT_INTEGER_BITS
-
-        limit = safe_modulus_limit(dtype)  # type: ignore[arg-type]
-        cap = 2 ** EXACT_INTEGER_BITS[dtype]
-        assert (limit - 1) ** 2 <= cap
-        assert limit**2 > cap
-
-    def test_modulus_at_the_limit_is_accepted(self) -> None:
-        x = InitNode((3,), seed=1)
-        assert powmod(x, 4, safe_modulus_limit("float64")).output_shape == (3,)
-
-    def test_modulus_past_the_limit_is_rejected(self) -> None:
-        x = InitNode((3,), seed=1)
-        with pytest.raises(ValueError, match="exceeds the largest value exact"):
-            powmod(x, 4, safe_modulus_limit("float64") + 1)
-
-    def test_float32_bound_is_tighter(self) -> None:
-        x32 = InitNode((3,), seed=1, dtype="float32")
-        assert powmod(x32, 4, 4097).output_shape == (3,)
-        with pytest.raises(ValueError, match="float32"):
-            powmod(x32, 4, 4098)
-
-    def test_allow_inexact_bypasses_the_bound(self) -> None:
-        x = InitNode((3,), seed=1)
-        result = powmod(x, 4, 10**12, allow_inexact=True)
-        assert result.op == "mod"
-
-    def test_error_names_the_computed_limit(self) -> None:
-        with pytest.raises(ValueError, match="94906266"):
-            powmod(InitNode((3,), seed=1), 4, 10**9)
-
-
-class TestMatpow:
-    @pytest.mark.parametrize(("n", "expected"), [(1, 0), (2, 1), (5, 3), (16, 4), (64, 6)])
-    def test_measured_node_counts(self, n: int, expected: int) -> None:
-        a = InitNode((4, 4), seed=1)
-        nodes = Graph([matpow(a, n)], dag_id="m").nodes()
-        assert len(nodes) - 1 == expected
-        assert expected == multiplies(n)
-
-    def test_64_is_six_dot_products(self) -> None:
-        a = InitNode((4, 4), seed=1)
-        document = Graph([matpow(a, 64)], dag_id="m").serialize(include_timestamp=False)
-        assert [n["op"] for n in document["nodes"]].count("dot_product") == 6
-
-    def test_exponent_one_returns_the_operand(self) -> None:
-        a = InitNode((4, 4), seed=1)
-        assert matpow(a, 1) is a
-
-    def test_shape_is_preserved(self) -> None:
-        a = InitNode((5, 5), seed=1)
-        assert matpow(a, 8).output_shape == (5, 5)
-
-    def test_depth_equals_node_count(self) -> None:
-        a = InitNode((4, 4), seed=1)
-        assert depth(matpow(a, 64)) == 6
-
-    def test_exponent_zero_is_an_identity_input(self) -> None:
-        """Flipped in v1.3.0: ``eye`` exists, so A**0 no longer has to be rejected."""
-        result = matpow(InitNode((4, 4), seed=1, dtype="float32"), 0)
-        assert isinstance(result, InitNode)
-        assert result.distribution == "eye"
-        assert result.output_shape == (4, 4)
-        assert result.dtype == "float32"
-
-    def test_exponent_zero_does_not_mention_the_operand(self) -> None:
-        a = InitNode((4, 4), seed=1, name="a")
-        document = Graph([matpow(a, 0)], dag_id="m").serialize(include_timestamp=False)
-        assert [n["op"] for n in document["nodes"]] == ["init"]
-        assert document["nodes"][0]["label"] == "matpow/eye"
-
-    def test_negative_exponent_is_rejected(self) -> None:
-        a = InitNode((4, 4), seed=1)
-        with pytest.raises(ValueError, match="int >= 0"):
-            matpow(a, -1)
-
-    def test_non_square_is_a_shape_mismatch(self) -> None:
-        a = InitNode((4, 3), seed=1)
-        with pytest.raises(ShapeMismatchError, match="must be square"):
-            matpow(a, 2)
-
-    @pytest.mark.parametrize("shape", [(), (4,), (2, 2, 2)])
-    def test_wrong_rank_is_a_dimensionality_error(self, shape: tuple[int, ...]) -> None:
-        a = InitNode(shape, seed=1)
-        with pytest.raises(DimensionalityError, match="rank-2 matrix"):
-            matpow(a, 2)
-
-    def test_rank_check_precedes_the_squareness_check(self) -> None:
-        """Same ordering rationale as cross_product: rank is the coarser failure."""
-        a = InitNode((4,), seed=1)
-        with pytest.raises(DimensionalityError):
-            matpow(a, 2)
-
-    def test_labels_are_prefixed(self) -> None:
-        a = InitNode((4, 4), seed=1, name="a")
-        document = Graph([matpow(a, 10)], dag_id="m").serialize(include_timestamp=False)
-        for node in (n for n in document["nodes"] if n["id"] != "a"):
-            assert node["label"].startswith("matpow/")
-
-    def test_emits_only_dot_products(self) -> None:
-        a = InitNode((4, 4), seed=1, name="a")
-        document = Graph([matpow(a, 100)], dag_id="m").serialize(include_timestamp=False)
-        assert {n["op"] for n in document["nodes"] if n["id"] != "a"} == {"dot_product"}
-
-
-class TestMultipliesFormula:
-    @pytest.mark.parametrize(
-        ("n", "expected"),
-        [
-            (0, 0),
-            (1, 0),
-            (2, 1),
-            (3, 2),
-            (4, 2),
-            (7, 4),
-            (8, 3),
-            (10, 4),
-            (16, 4),
-            (100, 8),
-            (1024, 10),
-        ],
-    )
-    def test_known_values(self, n: int, expected: int) -> None:
-        assert multiplies(n) == expected
-
-    @pytest.mark.parametrize("n", range(1, 200))
-    def test_matches_the_documented_expression(self, n: int) -> None:
-        assert multiplies(n) == (n.bit_length() - 1) + bin(n).count("1") - 1
-
-    @pytest.mark.parametrize("power", range(1, 15))
-    def test_powers_of_two_cost_log2_multiplies(self, power: int) -> None:
-        assert multiplies(2**power) == power
-
-    @pytest.mark.parametrize("n", [1, 2, 3, 7, 10, 16, 31, 100, 1024])
-    def test_agrees_with_the_actual_expansion(self, n: int) -> None:
-        assert emitted(lambda x, n=n: tpow(x, n)) == multiplies(n)
-
-
-class TestDirectCallValidation:
-    """The composites are also callable directly, bypassing the operators' type dispatch.
-
-    ``x ** 2.5`` returns ``NotImplemented`` from ``__pow__`` before reaching ``pow``, so these
-    branches are only reachable through a direct call -- which untyped callers do make.
-    """
-
-    @pytest.mark.parametrize("bad", [2.5, "3", None, [2]])
-    def test_pow_rejects_a_non_integer_exponent(self, bad: object) -> None:
-        with pytest.raises(ValueError, match="int >= 0"):
-            tpow(InitNode((3,), seed=1), bad)  # type: ignore[arg-type]
-
-    def test_pow_rejects_a_bool_exponent(self) -> None:
-        """Rejects True: bool is an int subclass, so it would otherwise mean 1."""
-        with pytest.raises(ValueError, match="int >= 0"):
-            tpow(InitNode((3,), seed=1), True)
-
-    @pytest.mark.parametrize("bad", [2.5, "3"])
-    def test_powmod_rejects_a_non_integer_exponent(self, bad: object) -> None:
-        with pytest.raises(ValueError, match="int >= 0"):
-            powmod(InitNode((3,), seed=1), bad, 97)  # type: ignore[arg-type]
-
-    def test_matpow_rejects_a_non_integer_exponent(self) -> None:
-        with pytest.raises(ValueError, match="int >= 0"):
-            matpow(InitNode((4, 4), seed=1), 2.5)  # type: ignore[arg-type]
-
-    def test_matpow_rejects_a_bool_exponent(self) -> None:
-        with pytest.raises(ValueError, match="int >= 0"):
-            matpow(InitNode((4, 4), seed=1), True)
-
-    def test_error_names_the_offending_type(self) -> None:
-        with pytest.raises(ValueError, match="got str"):
-            tpow(InitNode((3,), seed=1), "3")  # type: ignore[arg-type]
+from numpy_engine import added, evaluate
+
+import frontend as fe
+from frontend import Graph, Node
+from frontend.dtypes import DType
+
+ROWS, ASSETS = 40, 5
+DOUBLINGS = 6  # ceil(log2(40))
+WINDOW = 20
+R = 3 * 4 + 2 * 2 - 1  # rolling_sum over 20 = 16 + 4 rows: 4 doublings, 2 pieces
+
+
+class Inputs:
+    """The inputs that the catalogue's functions choose from."""
+
+    def __init__(self, dtype: DType = "float64") -> None:
+        self.x = fe.init((ROWS, ASSETS), seed=1, dtype=dtype, name="x")
+        self.y = fe.init((ROWS, ASSETS), seed=2, dtype=dtype, name="y")
+        self.vector = fe.init(50, seed=3, dtype=dtype, name="vector")
+        self.column = fe.init((ASSETS, 1), seed=4, dtype=dtype, name="column")
+        self.returns = (fe.init((ROWS, ASSETS), seed=5, dtype=dtype, name="r") * 0.02).named("ret")
+        self.condition = fe.ones((ROWS, ASSETS), dtype=dtype).named("condition")
+        self.cov = (
+            fe.init((ASSETS, ASSETS), seed=6, dtype=dtype, name="c") * 0.01
+            + fe.eye(ASSETS, dtype=dtype)
+        ).named("cov")
+
+    def all(self) -> list[Node]:
+        """Return every input."""
+        return list(vars(self).values())
+
+
+CATALOGUE: dict[str, tuple[Callable[[Inputs], Any], int]] = {
+    "constant": (lambda i: fe.constant(2.0, 3, dtype=i.x.dtype), 2),
+    # Elementwise
+    "absolute": (lambda i: fe.absolute(i.x), 2),
+    "sign": (lambda i: fe.sign(i.x), 6),
+    "maximum": (lambda i: fe.maximum(i.x, i.y), 7),
+    "minimum": (lambda i: fe.minimum(i.x, i.y), 8),
+    "clip": (lambda i: fe.clip(i.x, 0.2, 0.8), 21),
+    "greater": (lambda i: fe.greater(i.x, i.y), 11),
+    "where": (lambda i: fe.where(i.condition, i.x, i.y), 4),
+    "floor": (lambda i: fe.floor(i.x), 3),
+    "maclaurin": (lambda i: fe.maclaurin("sin", i.x, 8), 23),
+    "exp": (lambda i: fe.exp(i.x), 41),
+    "log": (lambda i: fe.log(i.x), 33),
+    "power": (lambda i: fe.power(i.x, 0.3), 75),
+    "sin": (lambda i: fe.sin(i.x), 45),
+    "cos": (lambda i: fe.cos(i.x), 45),
+    "sinh": (lambda i: fe.sinh(i.x), 47),
+    "cosh": (lambda i: fe.cosh(i.x), 46),
+    "sigmoid": (lambda i: fe.sigmoid(i.x), 69),
+    "tanh": (lambda i: fe.tanh(i.x), 74),
+    "normal_pdf": (lambda i: fe.normal_pdf(i.x), 65),
+    "normal_cdf": (lambda i: fe.normal_cdf(i.x), 108),
+    "powmod": (lambda i: fe.powmod(i.x, 12, 97), 9),
+    # Reductions
+    "sum_tree": (lambda i: fe.sum_tree([i.x, i.y, i.returns]), 2),
+    "total": (lambda i: fe.total(i.x), 4),
+    "mean": (lambda i: fe.mean(i.x, axis=0), 3),
+    "expand": (lambda i: fe.expand(i.column, 3, axis=1), 2),
+    "center": (lambda i: fe.center(i.x, axis=0), 7),
+    "variance": (lambda i: fe.variance(i.x, axis=0), 11),
+    "std": (lambda i: fe.std(i.x, axis=1), 12),
+    "largest": (lambda i: fe.largest(i.x), 2),
+    "smallest": (lambda i: fe.smallest(i.x), 2),
+    "quantile": (lambda i: fe.quantile(i.x, 0.3), 6),
+    "median": (lambda i: fe.median(i.x), 6),
+    # Linear algebra
+    "gram": (lambda i: fe.gram(i.x), 2),
+    "matpow": (lambda i: fe.matpow(i.cov, 64), 6),
+    "solve_spd": (lambda i: fe.solve_spd(i.cov, i.column), 3),
+    "inverse_spd": (lambda i: fe.inverse_spd(i.cov), 4),
+    "diagonal": (lambda i: fe.diagonal(i.cov), 4),
+    "diagonal_matrix": (lambda i: fe.diagonal_matrix(i.column), 4),
+    "trace": (lambda i: fe.trace(i.cov), 6),
+    "norm": (lambda i: fe.norm(i.x), 6),
+    "log_det_spd": (lambda i: fe.log_det_spd(i.cov), 43),
+    "regress": (lambda i: fe.regress(i.x, i.y), 9),
+    "qr": (lambda i: fe.qr(i.x), 6),
+    "leading_eigenvectors": (
+        lambda i: fe.leading_eigenvectors(i.cov, 2, seed=9, iterations=4),
+        6 * 4 + 6,
+    ),
+    # Time series
+    "delta": (lambda i: fe.delta(i.x), 4),
+    "pct_change": (lambda i: fe.pct_change(i.x), 6),
+    "log_returns": (lambda i: fe.log_returns(i.x), 37),
+    "cumulative_sum": (lambda i: fe.cumulative_sum(i.x), 5 * DOUBLINGS),
+    "cumulative_product": (lambda i: fe.cumulative_product(i.x), 5 * DOUBLINGS),
+    "cumulative_maximum": (lambda i: fe.cumulative_maximum(i.x), 11 * DOUBLINGS),
+    "decayed_sum": (lambda i: fe.decayed_sum(i.x, 0.9), 6 * DOUBLINGS),
+    "ewma": (lambda i: fe.ewma(i.x, 5), 12 * DOUBLINGS + 2),
+    "ewm_volatility": (lambda i: fe.ewm_volatility(i.x, 5), 12 * DOUBLINGS + 4),
+    "rolling_sum": (lambda i: fe.rolling_sum(i.x, WINDOW), R),
+    "rolling_mean": (lambda i: fe.rolling_mean(i.x, WINDOW), R + 1),
+    "rolling_cov": (lambda i: fe.rolling_cov(i.x, i.y, WINDOW), 3 * R + 7),
+    "rolling_var": (lambda i: fe.rolling_var(i.x, WINDOW), 2 * R + 6),
+    "rolling_std": (lambda i: fe.rolling_std(i.x, WINDOW), 2 * R + 10),
+    "rolling_zscore": (lambda i: fe.rolling_zscore(i.x, WINDOW), 3 * R + 15),
+    "rolling_corr": (lambda i: fe.rolling_corr(i.x, i.y, WINDOW), 5 * R + 21),
+    "rolling_beta": (lambda i: fe.rolling_beta(i.x, i.y, WINDOW), 5 * R + 17),
+    "rolling_max": (lambda i: fe.rolling_max(i.x, WINDOW), 9 * 5),
+    "rolling_min": (lambda i: fe.rolling_min(i.x, WINDOW), 10 * 5),
+    "rolling_weighted_sum": (lambda i: fe.rolling_weighted_sum(i.x, [1, 2, 3]), 8),
+    "time_index": (lambda i: fe.time_index(ROWS, dtype=i.x.dtype), 5 * DOUBLINGS + 4),
+    "fourier": (lambda i: fe.fourier(i.x), 5 * DOUBLINGS + 100),
+    # Panels
+    "zscore": (lambda i: fe.zscore(i.x), 18),
+    "winsorize": (lambda i: fe.winsorize(i.x, 0.1), 30),
+    "neutralize": (lambda i: fe.neutralize(i.x, i.column), 14),
+    "dollar_neutral_weights": (lambda i: fe.dollar_neutral_weights(i.x), 17),
+    "corr": (lambda i: fe.corr(i.x, i.y), 31),
+    "information_coefficient": (lambda i: fe.information_coefficient(i.x, i.y), 33),
+    # Portfolios
+    "covariance": (lambda i: fe.covariance(i.x), 10),
+    "correlation": (lambda i: fe.correlation(i.x), 21),
+    "shrink": (lambda i: fe.shrink(i.cov, 0.2), 5),
+    "minimum_variance_weights": (lambda i: fe.minimum_variance_weights(i.cov), 9),
+    "mean_variance_weights": (lambda i: fe.mean_variance_weights(i.cov, i.column), 4),
+    "portfolio_volatility": (lambda i: fe.portfolio_volatility(i.column, i.cov), 4),
+    "sharpe_ratio": (lambda i: fe.sharpe_ratio(i.returns), 17),
+    "drawdown": (lambda i: fe.drawdown(i.returns), 16 * DOUBLINGS + 7),
+    "max_drawdown": (lambda i: fe.max_drawdown(i.returns), 16 * DOUBLINGS + 9),
+    "value_at_risk": (lambda i: fe.value_at_risk(i.vector, 0.9), 7),
+    "expected_shortfall": (lambda i: fe.expected_shortfall(i.vector, 0.9), 5),
+    # Pricing
+    "black_scholes": (lambda i: fe.black_scholes(i.x, i.y, i.x, rate=0.1, maturity=1), 267),
+    "black_scholes_delta": (
+        lambda i: fe.black_scholes_delta(i.x, i.y, i.x, rate=0.1, maturity=1),
+        151,
+    ),
+    "black_scholes_vega": (
+        lambda i: fe.black_scholes_vega(i.x, i.y, i.x, rate=0.1, maturity=1),
+        110,
+    ),
+    "simulate_prices": (
+        lambda i: fe.simulate_prices(
+            initial=100, drift=0.1, volatility=0.2, maturity=1, steps=40, paths=3, seed=8
+        ),
+        5 * DOUBLINGS + 47,
+    ),
+    "correlated_normals": (lambda i: fe.correlated_normals(i.cov, 9, seed=8), 4),
+    # Blocks
+    "split": (lambda i: fe.split(i.x, 4), 4),
+    "reblock": (lambda i: fe.reblock([i.x, i.y], [(0, 2), (2, 5)], axis=1), 6),
+}
+
+
+def outputs_of(result: Any) -> list[Node]:
+    return [result] if isinstance(result, Node) else list(result)
+
+
+def test_the_catalogue_is_complete() -> None:
+    composites = {
+        name for name in fe.__all__ if hasattr(getattr(fe, name), "__wrapped__") and name != "label"
+    }
+    assert composites == set(CATALOGUE)
+
+
+def test_everything_public_exists_once() -> None:
+    assert len(fe.__all__) == len(set(fe.__all__))
+    assert all(hasattr(fe, name) for name in fe.__all__)
+
+
+@pytest.mark.parametrize("name", CATALOGUE)
+def test_node_count_label_and_conformance(
+    name: str, assert_conforms: Callable[[dict[str, Any]], None]
+) -> None:
+    build, count = CATALOGUE[name]
+    inputs = Inputs()
+    outputs = outputs_of(build(inputs))
+    assert added(outputs, *inputs.all()) == count
+    graph = Graph(outputs, dag_id="d")
+    assert_conforms(graph.serialize())
+    for node in set(graph.nodes()) - set(Graph(inputs.all(), dag_id="d").nodes()):
+        assert (node.label or "").split("/")[0] == name
+
+
+@pytest.mark.parametrize("name", CATALOGUE)
+def test_results_are_finite(name: str) -> None:
+    document = Graph(outputs_of(CATALOGUE[name][0](Inputs())), dag_id="d").serialize()
+    assert all(np.isfinite(value).all() for value in evaluate(document).values())
+
+
+@pytest.mark.parametrize("name", [name for name in CATALOGUE if name != "simulate_prices"])
+def test_float32_stays_float32(name: str) -> None:
+    outputs = outputs_of(CATALOGUE[name][0](Inputs("float32")))
+    assert {node.dtype for node in Graph(outputs, dag_id="d").nodes()} == {"float32"}
+
+
+@pytest.mark.parametrize(
+    ("build", "count"),
+    [
+        (lambda i: fe.maximum(i.x, 2), 10),
+        (lambda i: fe.minimum(i.x, 2), 11),
+        (lambda i: fe.greater(i.x, 2), 12),
+        (lambda i: fe.total(i.vector), 2),
+        (lambda i: fe.total(i.x, axis=1), 2),
+        (lambda i: fe.norm(i.vector), 4),
+        (lambda i: fe.regress(i.x, i.y, weights=i.returns[:, :1]), 13),
+        (lambda i: fe.maclaurin("exp", i.x, 9), 25),
+        (lambda i: fe.black_scholes(i.x, i.y, i.x, rate=0.1, maturity=1, kind="put"), 269),
+    ],
+)
+def test_node_counts_that_depend_on_the_arguments(
+    build: Callable[[Inputs], Node], count: int
+) -> None:
+    inputs = Inputs()
+    assert added(build(inputs), *inputs.all()) == count

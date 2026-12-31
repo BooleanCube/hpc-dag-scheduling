@@ -1,6 +1,6 @@
 """reduction-tree-001 — a 64-leaf tournament whose parallelism halves every level.
 
-Size class: large graph (~190 nodes), (256,256) matrices (512 KiB each).
+Size class: large graph (127 nodes), (256,256) matrices (512 KiB each).
 
 What it measures: shrinking-parallelism management with real data volumes. Sixty-four init
 leaves are pairwise multiplied then summed, level after level: 32-wide, 16, 8, 4, 2, 1.
@@ -14,9 +14,9 @@ aggregation, map-reduce combine phases, tournament reductions in ensemble scorin
 Suggested: -n 2, 4.
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init
 
-leaves = [InitNode((256, 256), seed=10000 + i, distribution="normal") for i in range(64)]
+leaves = [init((256, 256), seed=10000 + i, distribution="normal") for i in range(64)]
 
 layer: list[Node] = [a * b for a, b in zip(leaves[::2], leaves[1::2], strict=True)]
 while len(layer) > 1:

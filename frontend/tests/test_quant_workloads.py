@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pytest
-from test_numeric_expansion import evaluate
+from numpy_engine import evaluate
 
 from frontend import Graph
 
@@ -243,7 +243,7 @@ def test_cholesky() -> None:
 @pytest.mark.parametrize("tiles", [2, 3, 5, 8])
 def test_cholesky_factorization_task_count(tiles: int) -> None:
     graph = load("quant_cholesky_001").build(tiles=tiles, tile_size=2, rows=4)
-    ops = Counter(n.op for n in graph.nodes() if (n.label or "").startswith("factor/"))
+    ops = Counter(n.op for n in graph.nodes() if (n.label or "").startswith("factor"))
     assert set(ops) <= {"cholesky", "solve_triangular", "dot_product"}
     assert sum(ops.values()) == tiles * (tiles + 1) * (tiles + 2) // 6
     # No factorization work hides outside the label: one Cholesky per tile row, and the
@@ -389,13 +389,13 @@ def test_every_quant_workload_has_a_small_version() -> None:
     assert len(SMALL) == 9
 
 
-def test_the_conformance_suite_picks_up_every_new_script() -> None:
+def test_the_conformance_suite_picks_up_these_scripts() -> None:
     from test_workloads import WORKLOADS as COLLECTED
 
     assert {*SMALL, "tiny_allops_002"} <= {path.stem for path in COLLECTED}
 
 
-def test_the_smoke_script_covers_every_new_primitive(tmp_path: Path) -> None:
+def test_the_second_smoke_script_covers_nine_primitives(tmp_path: Path) -> None:
     target = tmp_path / "smoke.json"
     script = WORKLOADS / "tiny_allops_002.py"
     subprocess.run([sys.executable, str(script), str(target)], check=True, timeout=60)

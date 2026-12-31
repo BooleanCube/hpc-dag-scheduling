@@ -1,6 +1,6 @@
 """wide-skewed-001 — independent chains whose costs span four orders of magnitude.
 
-Size class: medium graph (~64 nodes), tensors from (16,16) up to (1024,1024) (8 MiB).
+Size class: medium graph (80 nodes), tensors from (16,16) up to (1024,1024) (8 MiB).
 
 What it measures: load balancing under heavy cost skew. Same topology as wide-uniform-001 —
 independent 4-node chains, all ready at once — but one chain is a (1024,1024) matmul pipeline
@@ -13,7 +13,7 @@ quality (the `est_flops` hints, or measured history) is exactly what this case r
 Suggested: -n 2, 4 (a good scheduler approaches the giant-chain floor; a bad one exceeds it).
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init
 
 EXTENTS = [1024, 512, 512, 256, 256, 128, 128, 64, 64, 32, 32, 16, 16, 16, 16, 16]
 
@@ -28,8 +28,8 @@ def chain(extent: int, index: int) -> Node:
     Returns:
         The head node of the chain.
     """
-    a = InitNode((extent, extent), seed=2000 + 3 * index, distribution="normal")
-    b = InitNode((extent, extent), seed=2001 + 3 * index, distribution="uniform")
+    a = init((extent, extent), seed=2000 + 3 * index, distribution="normal")
+    b = init((extent, extent), seed=2001 + 3 * index, distribution="uniform")
     return ((a @ b) @ a) * (1.0 / extent)
 
 

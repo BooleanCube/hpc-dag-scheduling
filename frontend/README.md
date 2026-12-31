@@ -1,219 +1,388 @@
-# /frontend — the DAG math builder
+# frontend: write math, get a DAG
 
-Python library for writing mathematical DAGs that the C++ engine executes. You write ordinary
-NumPy-flavoured expressions; the library records them as a graph, validates every logical
-property eagerly, and serializes to the [`/shared/dag_schema.json`](../shared/dag_schema.json)
-contract. **No arithmetic ever runs in Python** — construction records intent, the cluster does
-the math.
+This library turns mathematics written in Python into a graph of operations that the
+[engine](../engine/README.md) runs on a cluster.
 
-```python
-from pathlib import Path
-from frontend import Graph, InitNode
+- **Every node is one operation.** `init`, `a @ b` and `sqrt(x)` each create a node.
+- **Edges appear by themselves.** Using a node in an operation connects the two.
+- **Nothing is computed in Python, and no data is sent.** An input is a shape and a seed, and the
+  engine generates its values.
+- **Mistakes fail on the line that makes them.** A bad shape raises an error immediately.
 
-a = InitNode((64, 32), seed=42, distribution="normal")
-b = InitNode((32, 16), seed=43)
-graph = Graph([(a @ b) * 0.5], dag_id="bench-matmul-001")
-graph.to_json(Path("bench-matmul-001.json"))     # ready for `hpcctl submit ...`
-```
+**Contents:** [Quick start](#quick-start) ·
+[Inputs](#inputs) ·
+[Operators](#operators) ·
+[Functions](#functions) ·
+[Blocks](#blocks-and-parallelism) ·
+[Names and labels](#names-and-labels) ·
+[Graphs](#graphs-and-output) ·
+[Your own functions](#writing-your-own-functions) ·
+[Errors](#errors) ·
+[Pitfalls](#pitfalls) ·
+[Not supported](#what-the-library-cannot-express) ·
+[Internals](#how-the-package-is-organized)
 
-Scripts meant for `hpcctl submit` end with `emit(graph)` instead: run as
-`hpcctl submit my_case.py`, the document is written where hpcctl asks (the path in
-`sys.argv[1]`); run standalone, it prints to stdout. The repository's benchmark
-workloads live in [`/workloads`](../workloads/README.md) and all follow that convention.
+## Quick start
 
-## Design in four rules
-
-1. **Lazy math, eager validation.** Building a node computes nothing, but shapes and dtypes
-   resolve at construction — `a + b` with mismatched shapes raises *at that line*, not at
-   serialization. The one exception is cycle detection, a whole-graph property checked when
-   the graph serializes.
-2. **Nodes are values, not graph members.** A node never references a graph, which is what
-   lets bare `a + b` work. `Graph([outputs], dag_id=...)` closes over output nodes and
-   discovers everything else by walking operand references backwards. Nodes that don't reach
-   an output are silently dropped (intentional: explore alternatives freely in a script).
-3. **Two tiers.** Sixteen *primitive* ops exist on the wire (each is a C++ code path). Everything
-   else — `sin`, `matpow`, `**`, `-` — is a *composite*: a plain Python function that expands
-   into primitives. Adding a composite costs zero C++ work.
-4. **A method is one node; a function may be many.** `x.cross(y)` emits one node. `sin(x)`
-   emits ~23. Composites are free functions so the two are distinguishable at the call site —
-   DAG topology is the object of study here. (`-` between nodes and `**` are the sanctioned
-   operator exceptions.)
-
-## The sixteen primitives
-
-| Op | Built by | Shape rule |
-| -- | -------- | ---------- |
-| `init` | `InitNode(shape, seed=…, dtype="float64", distribution="uniform")` | rank 0–8; every extent positive. `distribution`: `uniform`, `normal`, `zeros`, `ones`, `eye`. Seed required (in `[0, 2**64)`) even for the last three, which ignore it. `eye` is the identity and needs a square rank-2 shape |
-| `add` | `a + b` | shapes must match **exactly** — no broadcasting |
-| `multiply` | `a * b` (elementwise/Hadamard) | shapes must match exactly. Never a contraction |
-| `scale` | `a * 2`, `2 * a`, `a / 2`, `-a` | any shape; scalar constant lives on the node |
-| `mod` | `a % m` | any shape; scalar modulus `m > 0`; result in `[0, m)` (Python/NumPy floored semantics) |
-| `dot_product` | `a @ b` | rank 1 or 2 operands; trailing extent of `a` contracts with leading extent of `b`. Vector @ vector → rank-0 scalar |
-| `cross_product` | `v.cross(w)` or `cross(v, w)` | both operands length-3 rank-1 vectors; result `(3,)` |
-| `transpose` | `a.T` | rank 2; `(m, n)` → `(n, m)`. Each access builds a new node, so keep a reference |
-| `divide` | `a / b` | shapes must match exactly |
-| `sqrt` | `a.sqrt()` | any shape |
-| `cholesky` | `a.cholesky()` | square rank 2; result is lower-triangular `L` with `a = L @ L.T` |
-| `solve_triangular` | `L.solve_triangular(b, transpose=False)` | `L` is `(n, n)` and always lower-triangular; `b` is `(n,)` or `(n, m)`; result has the shape of `b`. `transpose=True` solves `L.T x = b` |
-| `slice` | `a.slice(start, stop, axis=0)` | half-open `[start, stop)`; `axis` shrinks to `stop - start` |
-| `concat` | `concat([a, b, ...], axis=0)` | two or more operands, equal except along `axis` |
-| `sort` | `a.sort(axis=0)` | rank ≥ 1; ascending |
-| `pct_rank` | `a.pct_rank(axis=1)` | rank ≥ 1, axis length ≥ 2; position in a stable ascending sort divided by `length - 1` |
-
-Axes and slice bounds are never negative: they go to the engine exactly as written.
-
-Dtypes are `float64` (default) and `float32`; mixing promotes to `float64`. Every node takes
-optional `name=` (becomes the serialized `id`, must be unique) and `label=` (free-form
-annotation, never load-bearing).
-
-## Operators at a glance
+Save this as `workloads/my_first_001.py`:
 
 ```python
-a + b        # add
-a - b        # composite: add(a, scale(b, -1))         — costs 2 nodes, not 1
-a * b        # multiply (elementwise; never matmul)
-a * 2.0      # scale            (also 2.0 * a)
-a / 2.0      # scale by 1/2
-a / b        # divide           (elementwise; guard the denominator, see below)
--a           # scale by -1
-a % 97       # mod              (node % node is NOT supported: modulus is a scalar field)
-a @ b        # dot_product      (matmul, as in NumPy)
-a ** 8       # composite: binary exponentiation — 3 multiply nodes, not 7
-v.cross(w)   # cross_product
-a.T          # transpose
+from frontend import Graph, emit, init
+
+prices = init((1000, 50), seed=1)  # 1000 dates by 50 assets
+weights = init((50, 1), seed=2)
+value = prices @ weights  # a node with two incoming edges
+
+emit(Graph([value], dag_id="my-first-001"))
 ```
-
-**Division and zero.** `a / b` between nodes was left out until schema 1.3.0, because a zero in the
-data cannot be seen without evaluating the tensor, which this library never does. That is still
-true, so the responsibility is split. A zero divisor at run time is an anomaly the engine reports,
-like NaN or infinity. Scripts guard their denominators with a small constant, for example
-`x / (variance + eps).sqrt()` where `eps` is a scaled `ones` input. The two zeros that *are* visible
-at build time, `a / 0` and division by a `zeros` input, raise `ZeroDivisionError`. A negative square
-root and a matrix that is not positive-definite are handled the same way as a zero divisor.
-
-There is still **no `%` between two nodes**, because the modulus is a scalar field, **no scalar over
-a node** (`1 / a`), and **no negative exponent**: write the guarded division instead.
-
-## Composites (`frontend.math`)
-
-| Function | Expands to | Nodes emitted |
-| -------- | ---------- | ------------- |
-| `sin(x, terms=8)` / `sinh` | Maclaurin series, odd powers | `3·terms − 1` |
-| `cos(x, terms=8)` / `cosh` | Maclaurin series, even powers | `3·terms − 1` |
-| `exp(x, terms=8)` | Maclaurin series, all powers | `3·terms − 2` |
-| `pow(x, n)` / `x ** n` | binary exponentiation (elementwise) | `⌊log₂n⌋ + popcount(n) − 1` |
-| `matpow(A, n)` | binary exponentiation over `@` | same formula, `dot_product` nodes |
-| `powmod(x, n, m)` | multiply+mod after every step | `2·multiplies(n) + 1` |
-
-Caveats that matter (all enforced or documented in `frontend/math.py`):
-
-- **No range reduction.** The series are accurate for small `|x|` only; at `|x|=10` the result
-  is meaningless. These are workload generators for a scheduling study first, a numerics
-  library second. `exp` converges slower than `sin`/`cos` at equal `terms` — ask for more.
-- **`terms=1` for `cos`/`cosh`/`exp`, and `x ** 0`, do not depend on `x` at all** (the only
-  term is the constant `x⁰`). If `x` has no other consumer, dead-code elimination drops it.
-- **`powmod` is float modular arithmetic**, exact only while `(m−1)² ≤ 2⁵³`, i.e.
-  `m ≤ 94 906 266` for `float64` (`4097` for `float32`). Larger moduli are rejected unless you
-  pass `allow_inexact=True`.
-- **`matpow(A, 0)` is an `eye` input** and, like `x ** 0`, does not depend on `A`.
-
-### Quant composites (`frontend.quant`)
-
-`R` is the node count of `rolling_sum` for the same window. Rolling functions work down axis 0 (time)
-and return `T - window + 1` rows.
-
-| Function | Definition | Nodes emitted |
-| -------- | ---------- | ------------- |
-| `sum_tree(nodes)` | balanced pairwise sum (in `frontend.math`) | `len(nodes) − 1` |
-| `gram(x)` | `x.T @ x` | 2 |
-| `solve_spd(a, b)` | Cholesky, then two triangular solves | 3 |
-| `rolling_sum(x, window)` | window sums by doubling | `R = 3·⌊log₂w⌋ + 2·popcount(w) − 1` |
-| `rolling_mean(x, window)` | `rolling_sum / w` | `R + 1` |
-| `rolling_var(x, window)` | population variance, as `numpy.var` | `2R + 6` |
-| `rolling_corr(x, y, window, eps=1e-12)` | `(w·Sxy − Sx·Sy) / sqrt((w·Sxx − Sx²)(w·Syy − Sy²) + eps)` | `5R + 21` |
-| `delta(x, periods)` | `x[periods:] − x[:-periods]` | 4 |
-| `corr(x, y, eps=1e-12)` | the same formula for two `(n, 1)` columns, giving `(1, 1)` | 26 |
-| `quantile(x, q)` | linear interpolation, as `numpy.quantile`, giving `(1,)` | 6, or 5 with `assume_sorted=True` |
-
-- **Guard every Cholesky.** `gram(x)` is only positive *semi*definite; add a multiple of an `eye`
-  input before `solve_spd`. Factoring a raw random input is rejected at build time.
-- **`eps` also absorbs rounding.** For inputs much larger than 1, a constant window's variance can
-  round to a negative number bigger than the default `eps`. Raise `eps` in proportion.
-
-## A tour of everything
-
-This example runs as-is: it builds a 72-node DAG using the seven original primitives and
-every composite in `frontend.math`, and the output validates against the shared schema.
-
-```python
-from pathlib import Path
-from frontend import Graph, InitNode, cross, exp, matpow, powmod, sin
-
-a = InitNode((64, 32), seed=1, distribution="normal", name="a")
-b = InitNode((32, 64), seed=2, distribution="uniform")
-v = InitNode((3,), seed=3, name="v")
-w = InitNode((3,), seed=4, dtype="float32")
-
-product = a @ b                # dot_product: (64,32) @ (32,64) -> (64,64)
-hadamard = product * product   # multiply (elementwise)
-shifted = hadamard + product   # add
-diff = shifted - product       # subtract: expands to add(x, scale(y, -1))
-halved = 0.5 * diff            # scale (also diff * 0.5 and diff / 2)
-reduced = halved % 97          # mod: remainder in [0, 97)
-powered = product ** 3         # binary exponentiation: 2 multiply nodes
-normal = cross(v, w)           # cross_product of two length-3 vectors
-
-wavy = sin(product, terms=6)               # 17 primitive nodes
-grown = exp(reduced, terms=10)             # 28 primitive nodes
-eighth = matpow(a @ b, 8, label_prefix="A8")   # 3 dot_product nodes
-residue = powmod(product, 12, 10_007)      # exact float modpow
-
-graph = Graph(
-    [halved, powered, normal, wavy, grown, eighth, residue],
-    dag_id="tour-of-ops-001",
-    description="one of everything",
-)
-graph.to_json(Path("tour-of-ops-001.json"))
-```
-
-Then run it on the cluster (see [`hpcctl/README.md`](../hpcctl/README.md)):
 
 ```bash
-uv run hpcctl submit tour-of-ops-001.json -n 4
+uv run python workloads/my_first_001.py                               # print the DAG as JSON
+uv run hpcctl submit workloads/my_first_001.py --validate-only        # check it, free of charge
+uv run hpcctl submit workloads/my_first_001.py -n 4                   # run it on 4 machines
 ```
 
-`Graph.serialize()` also takes `include_timestamp=False` for byte-stable output,
-`include_hints=False` to drop the `est_flops` scheduler hints, and `renumber=False` to keep
-construction-time IDs instead of canonical topological ones.
+A script builds nodes, puts the results in a `Graph`, and ends with one `emit`. Every example below
+continues from these inputs:
 
-## Exceptions
+```python
+from frontend import *
 
-All four logical errors derive from `frontend.DagBuildError`, so `except DagBuildError` catches
-the category. A DAG that raises any of them **never reaches the engine** — that is the
-project's core contract (the engine handles only runtime physics: OOM, MPI failures, schema
-parsing, preemption, NaN/Inf).
+x = init((1000, 50), seed=1, distribution="normal")
+y = init((1000, 50), seed=2, distribution="normal")
+market = init((1000, 1), seed=3, distribution="normal")
+```
 
-| Exception | Meaning | Example trigger |
-| --------- | ------- | --------------- |
-| `ShapeMismatchError` | Operand dimensions don't align for the operation | `a + v` with shapes `(64,32)` and `(3,)`; `a @ b` with inner extents 32 vs 16; `matpow` or `cholesky` on a non-square matrix; slice bounds outside the axis; `pct_rank` over an axis of length 1 |
-| `DimensionalityError` | Operation applied to the wrong tensor *rank* | `cross(a, b)` on matrices (needs length-3 vectors); `a @ b` with a rank-3 operand; `matpow` on a vector; an `axis` that is negative or not less than the rank |
-| `UninitializedNodeError` | An `init` node is missing or has an invalid shape or seed | `InitNode((8, 8))` with no `seed`; a zero or negative extent; rank > 8; an `eye` that is not square and rank 2 |
-| `CyclicDependencyError` | The graph is not acyclic. **Only raised by `Graph.serialize()`** — the one property that can't be checked at the offending line. Normal operator use cannot create a cycle; `node.rewire()` can | rewiring a node to consume its own output, then serializing |
+## Inputs
 
-Everything raised at the line that wrote it, except the cycle check. Two neighbouring families
-are *not* `DagBuildError` because they're API misuse rather than mathematical invalidity:
+`init` creates a scalar, vector or matrix. It is an operation like any other: the engine runs it.
 
-- `ValueError` / `TypeError` — bad knobs: `terms=0`, a negative exponent, a non-integral or
-  oversized `powmod` modulus, a `name` that doesn't match the ID pattern, a duplicate output
-  in `Graph(...)`, two nodes serializing to the same `id`, a `concat` of fewer than two nodes, a
-  Cholesky taken directly on a `uniform`, `normal`, `zeros` or `ones` input.
-- `ZeroDivisionError` — `a / 0`, or `a / z` where `z` is a `zeros` input.
+```python
+init((1000, 50), seed=4)  # matrix, uniform between 0 and 1
+init(1000, seed=5, distribution="normal")  # vector, mean 0 and variance 1
+init((), seed=6)  # scalar
+init((8, 8), seed=7, dtype="float32", name="small")
+```
 
-## Development
+| Argument | Meaning |
+| --- | --- |
+| `shape` | `()` for a scalar, `n` or `(n,)` for a vector, `(rows, columns)` for a matrix. Up to 8 dimensions |
+| `seed` | Integer from 0 to 2⁶⁴ − 1. The same seed and shape give the same values, so **give every input its own seed** |
+| `distribution` | `"uniform"` on [0, 1), `"normal"`, `"zeros"`, `"ones"` or `"eye"` |
+| `dtype` | `"float64"` or `"float32"`. Mixing them gives `float64` |
+| `name` | Optional ID of the node |
+
+Constants need no seed:
+
+| Function | Result | Nodes |
+| --- | --- | --- |
+| `zeros(shape)`, `ones(shape)`, `eye(n)` | Zeros, ones, the identity matrix | 1 |
+| `constant(value, shape)` | One value everywhere | 2 |
+
+To get inputs with a realistic scale, transform them: `returns = init(..., distribution="normal") *
+0.01`. For prices, use [`simulate_prices`](#pricing).
+
+## Operators
+
+| Expression | Meaning | Nodes |
+| --- | --- | --- |
+| `a + b`, `a * b`, `a / b` | Elementwise, on equal shapes | 1 |
+| `a - b` | Elementwise | 2 |
+| `a * 2`, `a / 2`, `-a`, `a % 2` | With a number. `%` is never negative, as in Python | 1 |
+| `a + 2`, `a - 2`, `1 / a` | With a number | 3 |
+| `1 - a` | With a number | 4 |
+| `a ** 3` | Integer power, by repeated squaring | 2 (at most 2·log₂ n) |
+| `a @ b` | Matrix product, or dot product of two vectors | 1 |
+| `a.T` | Transpose of a matrix | 1 |
+| `a[10:20]`, `a[:, :5]`, `a[-10:]` | Rows or columns. A slice keeps the dimension | 1 per bounded axis |
+
+```python
+spread = (x - y) / 2 + 1
+recent = x[-250:, :10]  # last 250 dates of the first 10 assets
+print(recent.shape)  # (250, 10)
+```
+
+**Shapes must match exactly.** There is no broadcasting between nodes. Repeat a row or column with
+`expand`:
+
+```python
+active = x - expand(market, 50, axis=1)  # subtract one column from all 50
+```
+
+## Functions
+
+All functions are imported from `frontend`. **Nodes** is the exact number added to the graph. Most
+functions are built from others, so they need no new code in the engine. The docstrings describe
+every argument, for example `help(rolling_corr)`.
+
+`axis=0` runs down the rows and gives one row; `axis=1` runs across the columns and gives one column.
+Results keep both dimensions.
+
+### Primitives
+
+One node each. These, `init` and the operators are all that the engine has to implement.
+
+| Function | Result |
+| --- | --- |
+| `sqrt(x)` | Square root |
+| `cross_product(a, b)` | Cross product of two vectors of 3 elements |
+| `cholesky(a)` | Lower triangle `L` with `L @ L.T = a`, for a positive-definite `a` |
+| `solve_triangular(l, b, transpose=False)` | Solution of `l @ x = b`, or of `l.T @ x = b` |
+| `concat([a, b, ...], axis=0)` | Tensors joined together |
+| `slice_axis(x, start, stop, axis=0)` | The same as `x[start:stop]`, for any axis |
+| `sort(x, axis=0)` | Ascending order |
+| `pct_rank(x, axis=1)` | Ranks scaled to [0, 1] |
+
+### Elementwise
+
+| Function | Result | Nodes |
+| --- | --- | --- |
+| `absolute(x)`, `sign(x)` | Absolute value; −1, 0 or 1 | 2, 6 |
+| `maximum(a, b)`, `minimum(a, b)` | Larger or smaller; `b` may be a number | 7, 8 (+3) |
+| `clip(x, low, high)` | Limit to a range | 21 |
+| `greater(a, b)` | 1 where `a > b`, else 0; `b` may be a number | 11 (+1) |
+| `where(condition, a, b)` | Choose by a condition of zeros and ones | 4 |
+| `floor(x)` | Round down | 3 |
+| `exp(x)`, `log(x)` | Exponential, natural logarithm | 41, 33 |
+| `power(x, p)` | Any real power of positive numbers | 75 |
+| `sin(x)`, `cos(x)` | For angles of any size | 45, 45 |
+| `sinh(x)`, `cosh(x)`, `tanh(x)` | Hyperbolic functions | 47, 46, 74 |
+| `sigmoid(x)` | Logistic function | 69 |
+| `normal_pdf(x)`, `normal_cdf(x)` | Standard normal density and distribution | 65, 108 |
+| `powmod(x, n, m)` | Exact integer power modulo `m` | at most 4·log₂ n + 1 |
+| `maclaurin("sin", x, terms)` | Raw power series, accurate only near 0 | 3·terms − 1, or − 2 for `exp` |
+
+### Totals and order statistics
+
+| Function | Result | Nodes |
+| --- | --- | --- |
+| `total(x, axis)`, `mean(x, axis)` | Sum and mean. Without an axis: a scalar | 2, 3 (4, 5 for a matrix) |
+| `variance(x, axis)`, `std(x, axis)` | Population statistics, as in NumPy | 11, 12 |
+| `center(x, axis)` | Subtract the mean | 7 |
+| `largest(x, axis)`, `smallest(x, axis)` | Maximum, minimum | 2, 2 |
+| `quantile(x, q, axis)`, `median(x, axis)` | Interpolated, as in NumPy | 6, 6 |
+| `expand(x, length, axis)` | Repeat a row or column | 2 |
+| `sum_tree([a, b, ...])` | Sum of many tensors, added in pairs so that additions can run in parallel | count − 1 |
+
+### Linear algebra
+
+| Function | Result | Nodes |
+| --- | --- | --- |
+| `gram(x)` | `x.T @ x` | 2 |
+| `matpow(a, n)` | Matrix power | at most 2·log₂ n |
+| `solve_spd(a, b)`, `inverse_spd(a)` | Solution and inverse, for a positive-definite `a` | 3, 4 |
+| `log_det_spd(a)` | Logarithm of the determinant | 43 |
+| `diagonal(a)`, `diagonal_matrix(column)`, `trace(a)` | Work with diagonals | 4, 4, 6 |
+| `norm(x)` | Euclidean or Frobenius norm | 4 or 6 |
+| `regress(x, y, penalty=0, weights=None)` | Least squares, ridge or weighted regression | 9 (12 weighted) |
+| `qr(x)` | Orthonormal columns and an upper triangle | 6 |
+| `leading_eigenvectors(a, count, seed=...)` | Largest eigenvectors of a symmetric matrix, as in PCA | 6 per iteration + 6 |
+
+### Time series
+
+Rows are dates, oldest first. No result uses later rows, except those of `fourier`. `R` is the node
+count of `rolling_sum`, and `D` is ⌈log₂ rows⌉.
+
+| Function | Result | Nodes |
+| --- | --- | --- |
+| `delta(x, n)`, `pct_change(x, n)`, `log_returns(x, n)` | Changes over `n` rows; `n` fewer rows | 4, 6, 37 |
+| `rolling_sum(x, w)`, `rolling_mean(x, w)` | Every window of `w` rows; `w − 1` fewer rows | R ≤ 5·log₂ w + 1, R + 1 |
+| `rolling_var(x, w)`, `rolling_std(x, w)` | Spread within the window | 2R + 6, 2R + 10 |
+| `rolling_zscore(x, w)` | Distance from the window's mean | 3R + 15 |
+| `rolling_cov(x, y, w)`, `rolling_corr(x, y, w)` | Movement together | 3R + 7, 5R + 21 |
+| `rolling_beta(y, x, w)` | Slope of `y` on `x` | 5R + 17 |
+| `rolling_max(x, w)`, `rolling_min(x, w)` | Extremes | 9, 10 per ⌈log₂ w⌉ |
+| `rolling_weighted_sum(x, weights)` | Filter or convolution | 3·count − 1 |
+| `cumulative_sum(x)`, `cumulative_product(x)` | Totals so far | 5D, 5D |
+| `cumulative_maximum(x)` | Highest so far | 11D |
+| `decayed_sum(x, decay)` | `y[t] = decay · y[t−1] + x[t]` | 6D |
+| `ewma(x, half_life)`, `ewm_volatility(r, half_life)` | Exponentially weighted mean, volatility | 12D + 2, 12D + 4 |
+| `time_index(rows)` | Column 0, 1, 2, ... | 5D + 4 |
+| `fourier(x)` | Real and imaginary parts, in `rows²` work | 5D + 100 |
+
+### Panels
+
+A panel has one row per date and one column per asset.
+
+| Function | Result | Nodes |
+| --- | --- | --- |
+| `zscore(panel)` | Mean 0 and deviation 1 on every date | 18 |
+| `winsorize(panel, tail)` | Extremes pulled in to a quantile | 30 |
+| `neutralize(panel, exposures)` | What the exposures do not explain | 14 |
+| `dollar_neutral_weights(signal)` | Positions that sum to 0 | 17 |
+| `corr(x, y, axis=0)` | Correlation of matching columns, or rows | 31 |
+| `information_coefficient(signal, returns)` | Rank correlation on every date | 33 |
+
+### Portfolios and risk
+
+| Function | Result | Nodes |
+| --- | --- | --- |
+| `covariance(returns)`, `correlation(returns)` | Matrices over the columns | 10, 21 |
+| `shrink(cov, intensity)` | Covariance pulled toward its diagonal | 5 |
+| `minimum_variance_weights(cov)` | Least risky fully invested portfolio | 9 |
+| `mean_variance_weights(cov, forecast)` | Best trade-off of return and risk | 4 |
+| `portfolio_volatility(weights, cov)` | Standard deviation of its return | 4 |
+| `sharpe_ratio(returns)` | Annualized | 17 |
+| `drawdown(returns)`, `max_drawdown(returns)` | Loss since the highest value | 16D + 7, 16D + 9 |
+| `value_at_risk(profits, level)` | Loss exceeded in 1 − level of cases | 7 |
+| `expected_shortfall(profits, level)` | Average of the worst cases | 5 |
+
+### Pricing
+
+| Function | Result | Nodes |
+| --- | --- | --- |
+| `black_scholes(spot, strike, volatility, ...)` | European option prices | 267 (269 for puts) |
+| `black_scholes_delta(...)`, `black_scholes_vega(...)` | Sensitivities | 151, 110 |
+| `simulate_prices(...)` | Geometric Brownian motion | 5·⌈log₂ steps⌉ + 47 |
+| `correlated_normals(cov, rows, seed=...)` | Random rows with a given covariance | 4 |
+
+### Example: from prices to a backtest
+
+```python
+prices = simulate_prices(
+    initial=100, drift=0.05, volatility=0.2, maturity=2, steps=504, paths=50, seed=10
+)
+returns = pct_change(prices)  # 503 rows
+momentum = zscore(rolling_mean(returns, 20))  # 484 rows
+positions = dollar_neutral_weights(momentum)
+profit = total(positions[:-1] * returns[-483:], axis=1)  # trade on the next day
+
+graph = Graph([sharpe_ratio(profit), max_drawdown(profit)], dag_id="momentum-001")
+```
+
+### Example: risk
+
+```python
+cov = shrink(covariance(x * 0.01), 0.1)
+weights = minimum_variance_weights(cov)
+scenarios = correlated_normals(cov, 100_000, seed=11) @ weights  # one profit per scenario
+loss = value_at_risk((scenarios @ ones(1)), 0.99)  # needs a vector
+```
+
+## Blocks and parallelism
+
+One node runs on one machine. A single product of two huge matrices therefore cannot use a second
+machine, however large the cluster. **To give the cluster parallel work, cut the data into blocks:**
+
+```python
+blocks = split(x, 8)  # 8 blocks of 125 rows
+products = sum_tree([gram(block) for block in blocks])  # the same as gram(x)
+```
+
+It is often better to create the blocks directly, so that the whole matrix never exists:
+
+```python
+blocks = [init((125, 50), seed=100 + i, distribution="normal") for i in range(8)]
+```
+
+| Function | Result | Nodes |
+| --- | --- | --- |
+| `split(x, parts, axis=0)` | Blocks of nearly equal size | 1 per block |
+| `split_range(length, parts)` | Their `(start, stop)` ranges | 0 |
+| `reblock(blocks, ranges, axis)` | Rows to columns, or back. Every new block needs every old one | (old + 1) · new |
+
+Time-series functions need whole columns, so split by asset for them. Functions across assets need
+whole rows, so split by date. `reblock` changes from one to the other.
+
+## Names and labels
+
+A **name** is the ID of one node, for finding it in results. It must be unique in the graph. Unnamed
+nodes get IDs such as `add_12`.
+
+```python
+risk = portfolio_volatility(weights, cov).named("risk")
+```
+
+A **label** says where a node came from, and many nodes can share it. Functions label their own nodes.
+Add your own level with a block:
+
+```python
+with label("signal"):
+    fast = rolling_mean(x, 5)
+print(fast.label)  # signal/rolling_mean
+```
+
+## Graphs and output
+
+`Graph(outputs, dag_id=..., description=None)` finds everything its outputs depend on. Nodes that no
+output needs are left out.
+
+| Method | Purpose |
+| --- | --- |
+| `graph.nodes()` | The nodes, each after its inputs |
+| `graph.serialize()` | The document as a dictionary |
+| `graph.to_json(path)` | The document as a file |
+| `emit(graph)` | What scripts call: writes to the path given by `hpcctl`, or prints |
+
+Pass `include_timestamp=False` to `serialize` or `to_json` for output that is identical every time.
+
+A `Node` can be inspected: `node.shape`, `node.dtype`, `node.op`, `node.inputs`, `node.est_flops`.
+`est_flops` counts arithmetic operations. It is not a time.
+
+## Writing your own functions
+
+A plain Python function works. Add `@composite` to label its nodes with its name:
+
+```python
+@composite
+def momentum_signal(prices: Node, window: int) -> Node:
+    """Rank assets by their average return over a window."""
+    return pct_rank(rolling_mean(pct_change(prices), window))
+
+
+signal = momentum_signal(prices, 60)
+```
+
+## Errors
+
+| Error | Example |
+| --- | --- |
+| `ShapeMismatchError` | Adding (3, 4) to (4, 3) |
+| `DimensionalityError` | Transposing a vector |
+| `UninitializedNodeError` | `init` without a seed or with a bad shape |
+| `CyclicDependencyError` | A node that depends on itself. The operators cannot produce one; it is checked when the graph is written |
+| `ValueError`, `TypeError`, `ZeroDivisionError` | A bad argument, such as a window of 0 |
+
+The first four share the base class `DagBuildError`. The message names the nodes involved.
+
+Some errors depend on the data, so only the engine can find them: a zero divisor, the square root of a
+negative number, and a matrix that is not positive-definite.
+
+## Pitfalls
+
+- **Do not use Python's `sum`.** It starts from the number 0 and builds a serial chain. Use
+  `sum_tree`, or `total` for the elements of one tensor.
+- **Two inputs with the same seed and shape hold the same data.**
+- **The same expression written twice is computed twice.** Store it in a variable to share it.
+- **Adding a number costs 3 nodes**, because the number must become a tensor. Multiplying costs 1.
+- **`gram(x)` is not always positive-definite.** With fewer rows than columns it never is. Use
+  `gram(x) + eye(n) * 0.01`, or `regress` with a `penalty`.
+- **Guard your own divisions**: `a / sqrt(variance + 1e-12)`. Library functions with an `epsilon`
+  argument already do this. Raise `epsilon` if your data is much larger than 1.
+- **`x ** 0` is a constant**, so `x` disappears from the graph.
+- **`exp` loses accuracy** beyond about ±30, and is wrong beyond about ±64.
+- **NumPy arrays cannot be mixed with nodes.** Inputs are seeds, not data.
+
+## What the library cannot express
+
+These need an engine operation that does not exist: reading real data, integers and strings, indexing
+by computed positions, a fast Fourier transform, eigenvalues of non-symmetric matrices, and loops
+whose length depends on the data. The number of steps is always fixed when the graph is built.
+
+## How the package is organized
+
+| Module | Contents |
+| --- | --- |
+| `node.py` | `Node`, its operators, and labels |
+| `primitives.py` | The 16 operations of the engine: their checks, shapes and costs |
+| `composites/` | Everything built from them, one module per topic |
+| `graph.py`, `emit.py` | Collecting, ordering and writing nodes |
+| `dtypes.py`, `exceptions.py` | Types and errors |
+
+The tests run every function through a small NumPy version of the engine, `tests/numpy_engine.py`, and
+compare the results with NumPy. The examples in this guide are tests too.
 
 ```bash
 cd frontend
-uv run pytest && uv run ruff check . && uv run mypy .
+uv run pytest && uv run ruff check . ../workloads && uv run ruff format . ../workloads && uv run mypy .
 ```
-
-Run `uv sync` from the repository root. Inside a member directory it installs only that member.

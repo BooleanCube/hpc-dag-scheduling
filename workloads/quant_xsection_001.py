@@ -1,6 +1,6 @@
 """quant-xsection-001 — 256 daily cross-sectional regressions and one gather.
 
-Size class: large graph (~3,300 nodes), (1000,32) exposures per date, 250 KiB each.
+Size class: large graph (3,335 nodes), (1000,32) exposures per date, 250 KiB each.
 
 What it represents: estimating factor returns. On every date, asset returns are regressed on the
 assets' factor exposures by weighted least squares, and the coefficients are that date's factor
@@ -14,7 +14,7 @@ visible and there is no parallelism to find beyond the width. The final concat h
 Suggested: -n 1, 2, 4, 8.
 """
 
-from frontend import Graph, InitNode, Node, concat, emit, gram, solve_spd
+from frontend import Graph, Node, concat, emit, eye, gram, init, ones, solve_spd
 
 
 def build(*, dates: int = 256, assets: int = 1000, factors: int = 32) -> Graph:
@@ -29,15 +29,15 @@ def build(*, dates: int = 256, assets: int = 1000, factors: int = 32) -> Graph:
         A graph whose output is the ``(factors, factors)`` second-moment matrix of the estimated
         factor returns.
     """
-    spread = InitNode((1, factors), seed=0, distribution="ones", name="spread")
-    ridge = InitNode((factors, factors), seed=0, distribution="eye", name="eye") * 1e-6
+    spread = ones((1, factors)).named("spread")
+    ridge = eye(factors).named("eye") * 1e-6
 
     rows: list[Node] = []
     for d in range(dates):
         seed = 21000 + 3 * d
-        exposures = InitNode((assets, factors), seed=seed, distribution="normal", name=f"b_{d}")
-        weights = InitNode((assets, 1), seed=seed + 1, distribution="uniform", name=f"w_{d}")
-        returns = InitNode((assets, 1), seed=seed + 2, distribution="normal", name=f"r_{d}")
+        exposures = init((assets, factors), seed=seed, distribution="normal", name=f"b_{d}")
+        weights = init((assets, 1), seed=seed + 1, distribution="uniform", name=f"w_{d}")
+        returns = init((assets, 1), seed=seed + 2, distribution="normal", name=f"r_{d}")
         # (W B)' serves both sides of the normal equations.
         weighted_t = (exposures * (weights @ spread)).T
         coefficients = solve_spd(weighted_t @ exposures + ridge, weighted_t @ returns)

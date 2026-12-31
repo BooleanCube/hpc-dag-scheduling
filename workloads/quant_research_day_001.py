@@ -1,6 +1,6 @@
 """quant-research-day-001 — from raw fields to a simulated profit, end to end.
 
-Size class: large graph (~3,000 nodes), (1024,256) panels in blocks of 0.5 MiB.
+Size class: large graph (3,216 nodes), (1024,256) panels in blocks of 0.5 MiB.
 
 What it represents: one full research pass. Six signals are built from four fields, combined with
 weights fitted to next-day returns on the first half of the sample, and traded on the second half
@@ -22,17 +22,25 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 from frontend import (
-    AddNode,
     Graph,
-    InitNode,
     Node,
+    cholesky,
     concat,
     delta,
     emit,
+    eye,
     gram,
+    init,
+    ones,
+    pct_rank,
+    reblock,
     rolling_corr,
     solve_spd,
+    solve_triangular,
+    split_range,
+    sqrt,
     sum_tree,
+    zeros,
 )
 
 
@@ -52,53 +60,6 @@ class Signal(NamedTuple):
     window: int
     r: int
     lag: int
-
-
-def split(total: int, parts: int) -> list[tuple[int, int]]:
-    """Cut ``range(total)`` into contiguous ranges of nearly equal length.
-
-    Args:
-        total: Length to cut.
-        parts: Number of ranges.
-
-    Returns:
-        Half-open ``(start, stop)`` ranges, longer ones first.
-    """
-    size, extra = divmod(total, parts)
-    edges = [i * size + min(i, extra) for i in range(parts + 1)]
-    return list(zip(edges, edges[1:], strict=False))
-
-
-def to_asset_blocks(date_blocks: Sequence[Node], columns: Sequence[tuple[int, int]]) -> list[Node]:
-    """Convert a panel from whole-row blocks to whole-column blocks, an all-to-all exchange.
-
-    Args:
-        date_blocks: Blocks of consecutive dates, each holding every asset.
-        columns: Asset range of each block to build.
-
-    Returns:
-        One block per asset range, each holding every date.
-    """
-    return [concat([b.slice(lo, hi, axis=1) for b in date_blocks], axis=0) for lo, hi in columns]
-
-
-def to_date_blocks(asset_blocks: Sequence[Node], dates: Sequence[tuple[int, int]]) -> list[Node]:
-    """Convert a panel from whole-column blocks to whole-row blocks, an all-to-all exchange.
-
-    Args:
-        asset_blocks: Blocks of consecutive assets. Their last row is the panel's last date; rows
-            lost to rolling windows are missing from the start.
-        dates: Date range of each block to build, counted BACK from the end of the panel, so blocks
-            of different lengths line up.
-
-    Returns:
-        One block per date range, each holding every asset.
-    """
-    rows = asset_blocks[0].output_shape[0]
-    return [
-        concat([b.slice(rows - first, rows - last, axis=0) for b in asset_blocks], axis=1)
-        for first, last in dates
-    ]
 
 
 RETURNS = 3
@@ -126,10 +87,10 @@ def make_fields(rows: int, assets: int, factors: int, date_parts: int) -> list[l
     Returns:
         Three independent fields, then daily returns of about 1-2% with a factor structure.
     """
-    sizes = [hi - lo for lo, hi in split(rows, date_parts)]
+    sizes = [hi - lo for lo, hi in split_range(rows, date_parts)]
     fields: list[list[Node]] = [
         [
-            InitNode(
+            init(
                 (size, assets),
                 seed=28000 + 100 * f + d,
                 distribution="normal",
@@ -139,13 +100,11 @@ def make_fields(rows: int, assets: int, factors: int, date_parts: int) -> list[l
         ]
         for f in range(RETURNS)
     ]
-    loadings = InitNode((factors, assets), seed=28900, distribution="normal", name="loadings")
+    loadings = init((factors, assets), seed=28900, distribution="normal", name="loadings")
     returns: list[Node] = []
     for d, size in enumerate(sizes):
-        scores = InitNode(
-            (size, factors), seed=28300 + d, distribution="normal", name=f"scores_{d}"
-        )
-        noise = InitNode((size, assets), seed=28400 + d, distribution="normal", name=f"noise_{d}")
+        scores = init((size, factors), seed=28300 + d, distribution="normal", name=f"scores_{d}")
+        noise = init((size, assets), seed=28400 + d, distribution="normal", name=f"noise_{d}")
         returns.append((scores @ loadings + noise) * 0.01)
     return [*fields, returns]
 
@@ -167,9 +126,23 @@ def make_signals(
     Returns:
         For each signal, one node per date range.
     """
-    raw_by_asset = [to_asset_blocks(blocks, columns) for blocks in fields]
+
+    def to_dates(blocks: Sequence[Node]) -> list[Node]:
+        """Convert asset blocks to date blocks.
+
+        Args:
+            blocks: Asset blocks. Rolling windows cost them their first rows, so dates are found by
+                counting back from the last row.
+
+        Returns:
+            One block per date range.
+        """
+        rows = blocks[0].shape[0]
+        return reblock(blocks, [(rows - first, rows - last) for first, last in dates], axis=0)
+
+    raw_by_asset = [reblock(blocks, columns, axis=1) for blocks in fields]
     ranked_by_asset = [
-        to_asset_blocks([block.pct_rank(axis=1) for block in blocks], columns) for blocks in fields
+        reblock([pct_rank(block) for block in blocks], columns, axis=1) for blocks in fields
     ]
     built: list[list[Node]] = []
     for s in signals:
@@ -178,8 +151,8 @@ def make_signals(
             for p, q in zip(ranked_by_asset[s.p], ranked_by_asset[s.q], strict=True)
         ]
         changed = [delta(block, s.lag) for block in raw_by_asset[s.r]]
-        pairs = zip(to_date_blocks(correlated, dates), to_date_blocks(changed, dates), strict=True)
-        built.append([c.pct_rank(axis=1) - d.pct_rank(axis=1) for c, d in pairs])
+        pairs = zip(to_dates(correlated), to_dates(changed), strict=True)
+        built.append([pct_rank(c) - pct_rank(d) for c, d in pairs])
     return built
 
 
@@ -195,36 +168,32 @@ def fit_weights(signals: Sequence[Sequence[Node]], targets: Sequence[Node], pena
         The ``(len(signals), 1)`` weight column.
     """
     count = len(signals)
-    assets = targets[0].output_shape[1]
-    right = InitNode((assets, 1), seed=0, distribution="ones", name="sum_assets")
-    left = [
-        InitNode((1, t.output_shape[0]), seed=0, distribution="ones", name=f"sum_dates_{b}")
-        for b, t in enumerate(targets)
-    ]
+    assets = targets[0].shape[1]
+    right = ones((assets, 1)).named("sum_assets")
+    left = [ones((1, t.shape[0])).named(f"sum_dates_{b}") for b, t in enumerate(targets)]
 
-    def total_product(a: Sequence[Node], b: Sequence[Node], prefix: str) -> Node:
+    def total_product(a: Sequence[Node], b: Sequence[Node]) -> Node:
         """Sum the elementwise product of two blocked panels to a ``(1, 1)`` node.
 
         Args:
             a: Blocks of the first panel.
             b: Blocks of the second panel.
-            prefix: Label prefix for the reduction.
 
         Returns:
             The sum over all dates and assets.
         """
-        parts = [ones @ ((x * y) @ right) for ones, x, y in zip(left, a, b, strict=True)]
-        return sum_tree(parts, prefix=prefix)
+        parts = [row @ ((x * y) @ right) for row, x, y in zip(left, a, b, strict=True)]
+        return sum_tree(parts)
 
     # The system is symmetric: build the upper triangle and reuse it.
     entries: dict[tuple[int, int], Node] = {}
     for i in range(count):
         for j in range(i, count):
-            entries[i, j] = total_product(signals[i], signals[j], f"fit/a_{i}_{j}")
+            entries[i, j] = total_product(signals[i], signals[j])
             entries[j, i] = entries[i, j]
     system = concat([concat([entries[i, j] for j in range(count)], axis=1) for i in range(count)])
-    moment = concat([total_product(s, targets, f"fit/b_{i}") for i, s in enumerate(signals)])
-    ridge = InitNode((count, count), seed=0, distribution="eye", name="fit_eye") * penalty
+    moment = concat([total_product(s, targets) for s in signals])
+    ridge = eye(count).named("fit_eye") * penalty
     return solve_spd(system + ridge, moment)
 
 
@@ -272,43 +241,43 @@ def build(
     first = max(max(s.window - 1, s.lag) for s in signals)
     starts = [max(first, d * block) for d in range(date_parts)]
     dates = [(rows - start, rows - (d + 1) * block) for d, start in enumerate(starts)]
-    built = make_signals(fields, signals, split(assets, asset_parts), dates)
+    built = make_signals(fields, signals, split_range(assets, asset_parts), dates)
 
     # Fit on pairs (t, t + 1) that both lie in the first half.
     targets: list[Node] = []
     for d in range(train):
         offset = starts[d] - d * block + 1
-        same_block = returns[d].slice(offset, block)
+        same_block = returns[d][offset:block]
         if d + 1 < train:
-            targets.append(concat([same_block, returns[d + 1].slice(0, 1)]))
+            targets.append(concat([same_block, returns[d + 1][:1]]))
         else:
             targets.append(same_block)
     training = [
-        [s[d] if d + 1 < train else s[d].slice(0, targets[d].output_shape[0]) for d in range(train)]
+        [s[d] if d + 1 < train else s[d][: targets[d].shape[0]] for d in range(train)]
         for s in built
     ]
     weights = fit_weights(training, targets, penalty)
 
-    eye = InitNode((assets, assets), seed=0, distribution="eye", name="eye")
-    sample = sum_tree([gram(r) for r in returns[:train]], prefix="risk/gram") / half
-    risk = (sample + eye * 1e-4).cholesky()
+    identity = eye(assets).named("eye")
+    sample = sum_tree([gram(r) for r in returns[:train]]) / half
+    risk = cholesky(sample + identity * 1e-4)
 
-    ones_t = InitNode((1, assets), seed=0, distribution="ones", name="sum_trades")
-    smoothing = InitNode((assets, 1), seed=0, distribution="ones", name="smoothing") * 1e-12
-    holdings: Node = InitNode((assets, 1), seed=0, distribution="zeros", name="flat")
+    ones_t = ones((1, assets)).named("sum_trades")
+    smoothing = ones((assets, 1)).named("smoothing") * 1e-12
+    holdings: Node = zeros((assets, 1)).named("flat")
     profits: list[Node] = []
     for date in range(half, rows, rebalance):
         known = date - 1  # The last date whose signals exist before this trade.
         d = known // block
         row = known - starts[d]
-        snapshot = concat([s[d].slice(row, row + 1) for s in built])
+        snapshot = concat([s[d][row : row + 1] for s in built])
         forecast = snapshot.T @ weights
-        target = risk.solve_triangular(risk.solve_triangular(forecast), transpose=True)
+        target = solve_triangular(risk, solve_triangular(risk, forecast), transpose=True)
         previous = holdings
-        holdings = AddNode(previous * 0.9, target * 0.1, name=f"holdings_{date}")
+        holdings = (previous * 0.9 + target * 0.1).named(f"holdings_{date}")
         trade = holdings - previous
-        cost = (ones_t @ (trade * trade + smoothing).sqrt()) * 0.001
-        today = returns[date // block].slice(date % block, date % block + 1)
+        cost = (ones_t @ sqrt(trade * trade + smoothing)) * 0.001
+        today = returns[date // block][date % block : date % block + 1]
         profits.append(today @ holdings - cost)
 
     return Graph(

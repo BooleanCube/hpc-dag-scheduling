@@ -1765,14 +1765,12 @@ wheels = [
 name = "frontend"
 version = "0.1.0"
 source = { editable = "frontend" }
-dependencies = [
-    { name = "numpy" },
-]
 
 [package.dev-dependencies]
 dev = [
     { name = "jsonschema" },
     { name = "mypy" },
+    { name = "numpy" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "rfc3339-validator" },
@@ -1781,12 +1779,12 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "numpy", specifier = ">=2.4.6" }]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "mypy", specifier = ">=2.3.1" },
+    { name = "numpy", specifier = ">=2.4.6" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "rfc3339-validator", specifier = ">=0.1.4" },

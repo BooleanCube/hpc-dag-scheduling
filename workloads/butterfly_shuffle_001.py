@@ -1,6 +1,6 @@
 """butterfly-shuffle-001 — four FFT-style butterfly stages over sixteen lanes.
 
-Size class: large graph (~150 nodes), (4096,) lane vectors (32 KiB each).
+Size class: large graph (208 nodes), (4096,) lane vectors (32 KiB each).
 
 What it measures: structured non-local communication. Stage s pairs lane i with lane
 i XOR 2^s, so a lane's partner is 1 away, then 2, then 4, then 8 — any static clustering of
@@ -13,14 +13,12 @@ the WHOLE communication pattern rather than one edge at a time.
 Suggested: -n 2, 4 (with 16 lanes on 4 ranks, exactly two stages must cross ranks).
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init
 
 LANES = 16
 STAGES = 4
 
-lanes: list[Node] = [
-    InitNode((4096,), seed=10100 + i, distribution="uniform") for i in range(LANES)
-]
+lanes: list[Node] = [init((4096,), seed=10100 + i, distribution="uniform") for i in range(LANES)]
 for stage in range(STAGES):
     stride = 1 << stage
     lanes = [

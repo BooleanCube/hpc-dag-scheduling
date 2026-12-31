@@ -12,9 +12,9 @@ runtime *grows* with -n is shipping the chain around the cluster for no reason.
 Suggested: -n 1, 2, 4.
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init
 
-x = InitNode((16,), seed=101, distribution="normal", name="x")
+x = init((16,), seed=101, distribution="normal", name="x")
 y: Node = x
 for _ in range(6):
     y = (y * 1.5) + x

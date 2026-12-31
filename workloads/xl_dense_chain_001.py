@@ -1,6 +1,6 @@
 """xl-dense-chain-001 — eight nodes, each huge: the small-graph/big-data extreme.
 
-Size class: tiny graph (9 nodes), (2048,2048) matrices (32 MiB each, ~17 GFLOP per matmul).
+Size class: tiny graph (8 nodes), (2048,2048) matrices (32 MiB each, ~17 GFLOP per matmul).
 
 What it measures: the memory/bandwidth-bound end of the spectrum, opposite of xs-swarm-001.
 Two sequential 2048-cube matmuls followed by elementwise post-processing leave the scheduler
@@ -14,11 +14,11 @@ per node) to separate compute floors from bandwidth floors.
 Suggested: -n 1, 2 (there is nothing for a third instance to do; verify the scheduler agrees).
 """
 
-from frontend import Graph, InitNode, emit
+from frontend import Graph, emit, init
 
-a = InitNode((2048, 2048), seed=10200, distribution="normal", name="a")
-b = InitNode((2048, 2048), seed=10201, distribution="uniform", name="b")
-c = InitNode((2048, 2048), seed=10202, distribution="normal", name="c")
+a = init((2048, 2048), seed=10200, distribution="normal", name="a")
+b = init((2048, 2048), seed=10201, distribution="uniform", name="b")
+c = init((2048, 2048), seed=10202, distribution="normal", name="c")
 
 chain = ((a @ b) * 1e-3) @ c
 result = (chain % 997.0) + a

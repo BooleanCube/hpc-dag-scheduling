@@ -1,6 +1,6 @@
 """xl-vector-stream-001 — eight bandwidth-bound streams of 16 MiB vectors.
 
-Size class: medium graph (~70 nodes), (2097152,) vectors (16 MiB each).
+Size class: medium graph (49 nodes), (2097152,) vectors (16 MiB each).
 
 What it measures: the large-VECTOR end of the spectrum (the matrix cases stress FLOPs; these
 elementwise pipelines stress memory bandwidth — roughly one byte moved per FLOP executed).
@@ -13,11 +13,11 @@ breaks schedulers whose cost model assumes task times are additive per rank.
 Suggested: -n 1, 2, 4 (watch for sub-linear scaling from bus contention, not scheduling).
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init
 
 LENGTH = 1 << 21
 
-weights = InitNode((LENGTH,), seed=12000, distribution="uniform", name="stream_weights")
+weights = init((LENGTH,), seed=12000, distribution="uniform", name="stream_weights")
 
 
 def stream(index: int) -> Node:
@@ -29,7 +29,7 @@ def stream(index: int) -> Node:
     Returns:
         A rank-0 result node.
     """
-    data = InitNode((LENGTH,), seed=12100 + index, distribution="normal")
+    data = init((LENGTH,), seed=12100 + index, distribution="normal")
     passes = ((data * 1.0001) + data) % 3.7
     return (passes * 0.5) @ weights
 

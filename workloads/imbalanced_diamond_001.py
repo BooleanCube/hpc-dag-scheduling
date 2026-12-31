@@ -1,6 +1,6 @@
 """imbalanced-diamond-001 — diamonds whose two arms differ 12x in depth.
 
-Size class: medium graph (~130 nodes), (256,256) matrices (512 KiB each).
+Size class: medium graph (136 nodes), (256,256) matrices (512 KiB each).
 
 What it measures: join-aware prioritization. Each of eight diamonds forks from a shared top
 into a 12-node sequential arm and a 1-node arm, then joins with an add. The join can only
@@ -13,7 +13,7 @@ b-level/upward-rank test from the HEFT literature in its smallest honest form.
 Suggested: -n 2, 4.
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init
 
 
 def diamond(index: int) -> Node:
@@ -25,8 +25,8 @@ def diamond(index: int) -> Node:
     Returns:
         The join node of the diamond.
     """
-    top_a = InitNode((256, 256), seed=6000 + 2 * index, distribution="normal")
-    top_b = InitNode((256, 256), seed=6001 + 2 * index, distribution="uniform")
+    top_a = init((256, 256), seed=6000 + 2 * index, distribution="normal")
+    top_b = init((256, 256), seed=6001 + 2 * index, distribution="uniform")
     top = top_a @ top_b
     long_arm = top
     for _ in range(6):

@@ -1,6 +1,6 @@
 """quant-pca-001 — statistical factors by block subspace iteration.
 
-Size class: medium graph (~320 nodes), (2048,1024) panel blocks, 16 MiB each.
+Size class: medium graph (324 nodes), (2048,1024) panel blocks, 16 MiB each.
 
 What it represents: extracting statistical risk factors. The leading principal components of a
 return panel are its common drivers. The panel here is a 4-factor signal plus noise, so its four
@@ -18,7 +18,18 @@ Suggested: -n 1, 2, 4, 8.
 
 from collections.abc import Sequence
 
-from frontend import Graph, InitNode, Node, emit, gram, sum_tree
+from frontend import (
+    Graph,
+    Node,
+    cholesky,
+    emit,
+    eye,
+    gram,
+    init,
+    label,
+    solve_triangular,
+    sum_tree,
+)
 
 
 def build(
@@ -44,48 +55,41 @@ def build(
         A graph whose output is the ``(basis, basis)`` matrix ``Z'Z``. Its largest eigenvalues
         approximate those of ``X'X``.
     """
-    loadings = InitNode((factors, assets), seed=26900, distribution="normal", name="loadings")
-    ridge = InitNode((basis, basis), seed=0, distribution="eye", name="eye") * 1e-6
+    loadings = init((factors, assets), seed=26900, distribution="normal", name="loadings")
+    ridge = eye(basis).named("eye") * 1e-6
     x: list[Node] = []
     x_t: list[Node] = []
     q: list[Node] = []
     for b in range(blocks):
-        scores = InitNode(
-            (rows, factors), seed=26000 + b, distribution="normal", name=f"scores_{b}"
-        )
-        noise = InitNode((rows, assets), seed=26100 + b, distribution="normal", name=f"noise_{b}")
+        scores = init((rows, factors), seed=26000 + b, distribution="normal", name=f"scores_{b}")
+        noise = init((rows, assets), seed=26100 + b, distribution="normal", name=f"noise_{b}")
         block = scores @ loadings + noise
         x.append(block)
         x_t.append(block.T)
-        q.append(InitNode((rows, basis), seed=26200 + b, distribution="normal", name=f"q_{b}"))
+        q.append(init((rows, basis), seed=26200 + b, distribution="normal", name=f"q_{b}"))
 
-    def project(current: Sequence[Node], step: int) -> Node:
+    def project(current: Sequence[Node]) -> Node:
         """Reduce ``X'Q`` over all blocks.
 
         Args:
             current: Basis blocks.
-            step: Iteration number, for labels.
 
         Returns:
             The ``(assets, basis)`` projection ``Z``.
         """
-        products = [
-            block_t @ basis_block for block_t, basis_block in zip(x_t, current, strict=True)
-        ]
-        return sum_tree(products, prefix=f"iter{step}/z")
+        return sum_tree([left @ right for left, right in zip(x_t, current, strict=True)])
 
     for step in range(iterations):
-        z = project(q, step)
-        y = [block @ z for block in x]
-        y_t = [block.T for block in y]
-        system = sum_tree(
-            [left @ right for left, right in zip(y_t, y, strict=True)], prefix=f"iter{step}/yty"
-        )
-        lower = (system + ridge).cholesky()
-        q = [lower.solve_triangular(block_t).T for block_t in y_t]
+        with label(f"iteration_{step}"):
+            z = project(q)
+            y = [block @ z for block in x]
+            y_t = [block.T for block in y]
+            system = sum_tree([left @ right for left, right in zip(y_t, y, strict=True)])
+            lower = cholesky(system + ridge)
+            q = [solve_triangular(lower, block_t).T for block_t in y_t]
 
     return Graph(
-        [gram(project(q, iterations))],
+        [gram(project(q))],
         dag_id="quant-pca-001",
         description="4 rounds of block subspace iteration on a 4-factor panel in 8 blocks",
     )

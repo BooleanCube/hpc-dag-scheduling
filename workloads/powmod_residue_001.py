@@ -1,6 +1,6 @@
 """powmod-residue-001 — twelve modular-exponentiation lanes, deep-sequential inside.
 
-Size class: large graph (~240 nodes), (16384,) vectors (128 KiB each).
+Size class: large graph (252 nodes), (16384,) vectors (128 KiB each).
 
 What it measures: depth-inside-width scheduling. Each lane computes x^257 mod 10007 by
 binary exponentiation with a reduction after every squaring — a ~19-node strictly sequential
@@ -13,7 +13,7 @@ straggler-tail-001 (which makes packing inexact) and markov-power-001 (one lane,
 Suggested: -n 2, 3, 4.
 """
 
-from frontend import Graph, InitNode, Node, emit, powmod
+from frontend import Graph, Node, emit, init, powmod
 
 
 def lane(index: int) -> Node:
@@ -25,8 +25,8 @@ def lane(index: int) -> Node:
     Returns:
         The lane's residue node.
     """
-    base = InitNode((16384,), seed=16000 + index, distribution="uniform")
-    return powmod(base * 1000.0, 257, 10_007.0, label_prefix=f"lane{index}")
+    base = init((16384,), seed=16000 + index, distribution="uniform")
+    return powmod(base * 1000.0, 257, 10_007)
 
 
 emit(

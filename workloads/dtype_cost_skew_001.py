@@ -1,6 +1,6 @@
 """dtype-cost-skew-001 — identical shapes, different dtypes: a trap for shape-based costing.
 
-Size class: medium graph (~50 nodes), (768,768) matrices in float64 (4.5 MiB) and float32.
+Size class: medium graph (48 nodes), (768,768) matrices in float64 (4.5 MiB) and float32.
 
 What it measures: cost-model fidelity beyond tensor extents. Twelve independent matmul
 chains have IDENTICAL shapes and topology; six run in float64 and six in float32. On real
@@ -14,15 +14,15 @@ the chains are independent and uniform within each dtype class.
 Suggested: -n 2, 4.
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init
 
 outputs: list[Node] = []
 for i in range(6):
-    a64 = InitNode((768, 768), seed=14000 + 4 * i, distribution="normal")
-    b64 = InitNode((768, 768), seed=14001 + 4 * i, distribution="uniform")
+    a64 = init((768, 768), seed=14000 + 4 * i, distribution="normal")
+    b64 = init((768, 768), seed=14001 + 4 * i, distribution="uniform")
     outputs.append((a64 @ b64) * 1e-3)
-    a32 = InitNode((768, 768), seed=14002 + 4 * i, distribution="normal", dtype="float32")
-    b32 = InitNode((768, 768), seed=14003 + 4 * i, distribution="uniform", dtype="float32")
+    a32 = init((768, 768), seed=14002 + 4 * i, distribution="normal", dtype="float32")
+    b32 = init((768, 768), seed=14003 + 4 * i, distribution="uniform", dtype="float32")
     outputs.append((a32 @ b32) * 1e-3)
 
 emit(

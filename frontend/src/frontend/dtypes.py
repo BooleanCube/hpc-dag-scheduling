@@ -1,25 +1,24 @@
-"""Scalar type aliases and promotion rules for DAG tensors.
+"""Type aliases shared by the whole package, matching the strings the schema uses."""
 
-``Literal`` aliases are used rather than an ``Enum``: the values serialize directly to the
-JSON strings the schema expects, ``mypy --strict`` checks them at call sites with no
-``.value`` plumbing, and the C++ engine reads the same strings.
-"""
-
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 DType = Literal["float32", "float64"]
+"""Element type of a tensor."""
+
 Distribution = Literal["uniform", "normal", "zeros", "ones", "eye"]
+"""How the engine fills an ``init`` tensor."""
+
 OpName = Literal[
     "init",
     "add",
     "multiply",
+    "divide",
     "scale",
     "mod",
+    "sqrt",
     "dot_product",
     "cross_product",
     "transpose",
-    "divide",
-    "sqrt",
     "cholesky",
     "solve_triangular",
     "slice",
@@ -27,29 +26,25 @@ OpName = Literal[
     "sort",
     "pct_rank",
 ]
+"""The primitive operations. Each one is a kernel in the C++ engine."""
+
 Shape = tuple[int, ...]
+"""Tensor extents: ``()`` is a scalar, ``(n,)`` a vector, ``(rows, columns)`` a matrix."""
+
 JsonDict = dict[str, Any]
+"""A JSON object."""
 
-DTYPES: frozenset[str] = frozenset({"float32", "float64"})
-DISTRIBUTIONS: frozenset[str] = frozenset({"uniform", "normal", "zeros", "ones", "eye"})
-UINT64_MAX: int = 18_446_744_073_709_551_615
-MAX_RANK: int = 8
+DTYPES: tuple[str, ...] = get_args(DType)
+DISTRIBUTIONS: tuple[str, ...] = get_args(Distribution)
 
 
-def promote(left: DType, right: DType) -> DType:
-    """Return the result dtype for a binary op over two operand dtypes.
-
-    Follows NumPy's widening rule: mixing ``float32`` and ``float64`` yields ``float64``.
-    Promotion is silent by design -- a mixed-dtype graph is legal maths, so it is not a
-    ``DagBuildError``.
+def promote(*dtypes: DType) -> DType:
+    """Return the dtype of an operation over several operands, as NumPy would.
 
     Args:
-        left: dtype of the first operand.
-        right: dtype of the second operand.
+        *dtypes: Operand dtypes.
 
     Returns:
-        ``"float64"`` if either operand is ``float64``, otherwise ``"float32"``.
+        ``"float64"`` if any operand is ``float64``, otherwise ``"float32"``.
     """
-    if left == "float64" or right == "float64":
-        return "float64"
-    return "float32"
+    return "float64" if "float64" in dtypes else "float32"

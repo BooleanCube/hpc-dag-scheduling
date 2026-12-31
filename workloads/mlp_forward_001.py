@@ -1,6 +1,6 @@
 """mlp-forward-001 — a four-layer MLP inference pass (batch 256, 784-512-256-64-10).
 
-Size class: medium graph (~60 nodes), realistic ML tensor shapes ((256,784) input, 1.5 MiB).
+Size class: medium graph (54 nodes), realistic ML tensor shapes ((256,784) input, 1.5 MiB).
 
 What it measures: the layer-pipeline pattern that dominates real inference workloads. Layers
 are strictly sequential (each matmul consumes the previous activation), but *within* a layer
@@ -14,18 +14,17 @@ runtime would see it).
 Suggested: -n 1, 2, 4 (limited scaling is EXPECTED; measure where it saturates).
 """
 
-from frontend import Graph, InitNode, Node, emit
-from frontend import sin as vsin
+from frontend import Graph, Node, emit, init, maclaurin
 
 BATCH = 256
 LAYERS = [784, 512, 256, 64, 10]
 
-x: Node = InitNode((BATCH, LAYERS[0]), seed=7000, distribution="normal", name="batch_input")
+x: Node = init((BATCH, LAYERS[0]), seed=7000, distribution="normal", name="batch_input")
 for layer, (fan_in, fan_out) in enumerate(zip(LAYERS, LAYERS[1:], strict=False)):
-    weights = InitNode((fan_in, fan_out), seed=7100 + layer, distribution="normal")
-    bias = InitNode((BATCH, fan_out), seed=7200 + layer, distribution="uniform")
+    weights = init((fan_in, fan_out), seed=7100 + layer, distribution="normal")
+    bias = init((BATCH, fan_out), seed=7200 + layer, distribution="uniform")
     pre = ((x @ weights) * (1.0 / fan_in)) + bias
-    x = vsin(pre, terms=4) if fan_out != LAYERS[-1] else pre
+    x = maclaurin("sin", pre, terms=4) if fan_out != LAYERS[-1] else pre
 
 emit(
     Graph(

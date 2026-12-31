@@ -1,6 +1,6 @@
 """quant-kalman-001 — a bank of twelve independent Kalman filters.
 
-Size class: large graph (~5,000 nodes), (32,32) state matrices, 8 KiB each.
+Size class: large graph (5,108 nodes), (32,32) state matrices, 8 KiB each.
 
 What it represents: tracking hidden quantities, such as time-varying betas or fair values, from
 noisy observations. Each filter alternates between predicting its state and correcting it with a
@@ -15,7 +15,7 @@ tasks take microseconds, so per-task overhead dominates.
 Suggested: -n 1, 2, 3, 4, 6.
 """
 
-from frontend import Graph, InitNode, Node, concat, emit, solve_spd
+from frontend import Graph, Node, concat, emit, eye, init, solve_spd, zeros
 
 
 def build(*, filters: int = 12, steps: int = 16, state_size: int = 32, obs_size: int = 8) -> Graph:
@@ -30,23 +30,23 @@ def build(*, filters: int = 12, steps: int = 16, state_size: int = 32, obs_size:
     Returns:
         A graph whose output is the ``(state_size, filters)`` matrix of final states.
     """
-    eye = InitNode((state_size, state_size), seed=0, distribution="eye", name="eye")
-    obs_eye = InitNode((obs_size, obs_size), seed=0, distribution="eye", name="obs_eye")
-    start = InitNode((state_size, 1), seed=0, distribution="zeros", name="start")
-    transition = eye * 0.98
+    identity = eye(state_size).named("eye")
+    obs_identity = eye(obs_size).named("obs_eye")
+    start = zeros((state_size, 1)).named("start")
+    transition = identity * 0.98
     transition_t = transition.T
-    process_noise = eye * 0.01
-    obs_noise = obs_eye * 0.5
+    process_noise = identity * 0.01
+    obs_noise = obs_identity * 0.5
 
     finals: list[Node] = []
     for f in range(filters):
         seed = 27000 + 50 * f
-        h = InitNode((obs_size, state_size), seed=seed, distribution="normal", name=f"h_{f}")
+        h = init((obs_size, state_size), seed=seed, distribution="normal", name=f"h_{f}")
         h_t = h.T
         state: Node = start
-        cov: Node = eye
+        cov: Node = identity
         for t in range(steps):
-            observed = InitNode(
+            observed = init(
                 (obs_size, 1), seed=seed + 1 + t, distribution="normal", name=f"z_{f}_{t}"
             )
             state = transition @ state
@@ -56,7 +56,7 @@ def build(*, filters: int = 12, steps: int = 16, state_size: int = 32, obs_size:
             gain_t = solve_spd(h @ cross + obs_noise, cross.T)
             gain = gain_t.T
             state = state + gain @ (observed - h @ state)
-            shrink = eye - gain @ h
+            shrink = identity - gain @ h
             cov = (shrink @ cov) @ shrink.T + (gain @ obs_noise) @ gain_t
         finals.append(state)
 

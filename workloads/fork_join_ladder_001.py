@@ -1,6 +1,6 @@
 """fork-join-ladder-001 — six bulk-synchronous stages where stragglers compound.
 
-Size class: medium graph (~160 nodes), (192,192) matrices (288 KiB each).
+Size class: medium graph (187 nodes), (192,192) matrices (288 KiB each).
 
 What it measures: barrier amplification. Each stage forks the previous join into eight
 parallel matmul branches, then joins them again — the bulk-synchronous pattern of iterative
@@ -13,32 +13,13 @@ most of its operands already live. Compare per-stage times in the trace: they sh
 Suggested: -n 2, 4 (8 branches per stage: both divide evenly; imbalance is pure scheduling).
 """
 
-from frontend import Graph, InitNode, Node, emit
+from frontend import Graph, Node, emit, init, sum_tree
 
-
-def sum_tree(nodes: list[Node]) -> Node:
-    """Reduce nodes pairwise so the combine is log-depth rather than a serial chain.
-
-    Args:
-        nodes: Nodes of identical shape to sum.
-
-    Returns:
-        The root of a balanced binary add tree.
-    """
-    layer = list(nodes)
-    while len(layer) > 1:
-        merged = [a + b for a, b in zip(layer[::2], layer[1::2], strict=False)]
-        if len(layer) % 2:
-            merged.append(layer[-1])
-        layer = merged
-    return layer[0]
-
-
-state: Node = InitNode((192, 192), seed=13000, distribution="normal", name="stage0")
+state: Node = init((192, 192), seed=13000, distribution="normal", name="stage0")
 for stage in range(6):
     branches = []
     for branch in range(8):
-        mixer = InitNode((192, 192), seed=13100 + 8 * stage + branch, distribution="uniform")
+        mixer = init((192, 192), seed=13100 + 8 * stage + branch, distribution="uniform")
         branches.append((state @ mixer) * (1.0 / 192.0))
     state = sum_tree(branches)
 

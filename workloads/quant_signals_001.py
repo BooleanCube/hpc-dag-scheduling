@@ -1,6 +1,6 @@
 """quant-signals-001 — eight formulaic signals over four fields.
 
-Size class: large graph (~3,400 nodes), (1024,384) panels in blocks of 0.75 MiB.
+Size class: large graph (3,452 nodes), (1024,384) panels in blocks of 0.75 MiB.
 
 What it represents: a signal library. Formulaic signals combine a time-series step, such as a
 rolling correlation down each asset's history, with a cross-sectional step, such as ranking all
@@ -19,7 +19,18 @@ Suggested: -n 1, 2, 4, 8.
 from collections.abc import Sequence
 from typing import NamedTuple
 
-from frontend import Graph, InitNode, Node, concat, delta, emit, rolling_corr, sum_tree
+from frontend import (
+    Graph,
+    Node,
+    delta,
+    emit,
+    init,
+    pct_rank,
+    reblock,
+    rolling_corr,
+    split_range,
+    sum_tree,
+)
 
 
 class Signal(NamedTuple):
@@ -38,53 +49,6 @@ class Signal(NamedTuple):
     window: int
     r: int
     lag: int
-
-
-def split(total: int, parts: int) -> list[tuple[int, int]]:
-    """Cut ``range(total)`` into contiguous ranges of nearly equal length.
-
-    Args:
-        total: Length to cut.
-        parts: Number of ranges.
-
-    Returns:
-        Half-open ``(start, stop)`` ranges, longer ones first.
-    """
-    size, extra = divmod(total, parts)
-    edges = [i * size + min(i, extra) for i in range(parts + 1)]
-    return list(zip(edges, edges[1:], strict=False))
-
-
-def to_asset_blocks(date_blocks: Sequence[Node], columns: Sequence[tuple[int, int]]) -> list[Node]:
-    """Convert a panel from whole-row blocks to whole-column blocks, an all-to-all exchange.
-
-    Args:
-        date_blocks: Blocks of consecutive dates, each holding every asset.
-        columns: Asset range of each block to build.
-
-    Returns:
-        One block per asset range, each holding every date.
-    """
-    return [concat([b.slice(lo, hi, axis=1) for b in date_blocks], axis=0) for lo, hi in columns]
-
-
-def to_date_blocks(asset_blocks: Sequence[Node], dates: Sequence[tuple[int, int]]) -> list[Node]:
-    """Convert a panel from whole-column blocks to whole-row blocks, an all-to-all exchange.
-
-    Args:
-        asset_blocks: Blocks of consecutive assets. Their last row is the panel's last date; rows
-            lost to rolling windows are missing from the start.
-        dates: Date range of each block to build, counted BACK from the end of the panel, so blocks
-            of different lengths line up.
-
-    Returns:
-        One block per date range, each holding every asset.
-    """
-    rows = asset_blocks[0].output_shape[0]
-    return [
-        concat([b.slice(rows - first, rows - last, axis=0) for b in asset_blocks], axis=1)
-        for first, last in dates
-    ]
 
 
 SIGNALS = (
@@ -122,27 +86,40 @@ def build(
         A graph whose outputs are the average signal, one node per date block, covering the dates
         on which every signal is defined.
     """
-    columns = split(assets, asset_parts)
+    columns = split_range(assets, asset_parts)
     raw = [
         [
-            InitNode(
+            init(
                 (hi - lo, assets),
                 seed=22000 + 100 * f + d,
                 distribution="normal",
                 name=f"field_{f}_{d}",
             )
-            for d, (lo, hi) in enumerate(split(rows, date_parts))
+            for d, (lo, hi) in enumerate(split_range(rows, date_parts))
         ]
         for f in range(fields)
     ]
-    raw_by_asset = [to_asset_blocks(blocks, columns) for blocks in raw]
+    raw_by_asset = [reblock(blocks, columns, axis=1) for blocks in raw]
     ranked_by_asset = [
-        to_asset_blocks([block.pct_rank(axis=1) for block in blocks], columns) for blocks in raw
+        reblock([pct_rank(block) for block in blocks], columns, axis=1) for blocks in raw
     ]
 
     # Trim to the dates every signal covers; ranges count back from the last date.
     kept = rows - max(max(s.window - 1, s.lag) for s in signals)
-    dates = [(kept - lo, kept - hi) for lo, hi in split(kept, date_parts)]
+    dates = [(kept - lo, kept - hi) for lo, hi in split_range(kept, date_parts)]
+
+    def to_dates(blocks: Sequence[Node]) -> list[Node]:
+        """Convert asset blocks to date blocks.
+
+        Args:
+            blocks: Asset blocks. Rolling windows cost them their first rows, so dates are found by
+                counting back from the last row.
+
+        Returns:
+            One block per date range.
+        """
+        height = blocks[0].shape[0]
+        return reblock(blocks, [(height - first, height - last) for first, last in dates], axis=0)
 
     by_date: list[list[Node]] = [[] for _ in dates]
     for s in signals:
@@ -151,12 +128,12 @@ def build(
             for p, q in zip(ranked_by_asset[s.p], ranked_by_asset[s.q], strict=True)
         ]
         changed = [delta(block, s.lag) for block in raw_by_asset[s.r]]
-        pairs = zip(to_date_blocks(correlated, dates), to_date_blocks(changed, dates), strict=True)
+        pairs = zip(to_dates(correlated), to_dates(changed), strict=True)
         for terms, (corr_block, delta_block) in zip(by_date, pairs, strict=True):
-            terms.append(corr_block.pct_rank(axis=1) - delta_block.pct_rank(axis=1))
+            terms.append(pct_rank(corr_block) - pct_rank(delta_block))
 
     return Graph(
-        [sum_tree(terms, prefix="average") / len(signals) for terms in by_date],
+        [sum_tree(terms) / len(signals) for terms in by_date],
         dag_id="quant-signals-001",
         description="8 rank/rolling-correlation signals over 4 fields, alternating between date "
         "and asset layouts",
