@@ -28,7 +28,7 @@ from frontend.exceptions import (
     UninitializedNodeError,
 )
 from frontend.graph import SCHEMA_VERSION, Graph
-from frontend.math import cos, cosh, exp, matpow, powmod, sin, sinh
+from frontend.math import cos, cosh, exp, matpow, powmod, sin, sinh, sum_tree
 from frontend.node import Node
 from frontend.ops import (
     AddNode,
@@ -47,6 +47,17 @@ from frontend.ops import (
     SortNode,
     SqrtNode,
     TransposeNode,
+)
+from frontend.quant import (
+    corr,
+    delta,
+    gram,
+    quantile,
+    rolling_corr,
+    rolling_mean,
+    rolling_sum,
+    rolling_var,
+    solve_spd,
 )
 
 
@@ -120,13 +131,23 @@ __all__ = [
     "TransposeNode",
     "UninitializedNodeError",
     "concat",
+    "corr",
     "cos",
     "cosh",
     "cross",
+    "delta",
     "emit",
     "exp",
+    "gram",
     "matpow",
     "powmod",
+    "quantile",
+    "rolling_corr",
+    "rolling_mean",
+    "rolling_sum",
+    "rolling_var",
     "sin",
     "sinh",
+    "solve_spd",
+    "sum_tree",
 ]

@@ -54,6 +54,7 @@ __all__ = [
     "powmod",
     "sin",
     "sinh",
+    "sum_tree",
 ]
 
 Parity = Literal["odd", "even", "all"]
@@ -181,13 +182,14 @@ def _ones_like(x: Node, *, label: str) -> Node:
     return InitNode(x.output_shape, seed=0, dtype=x.dtype, distribution="ones", label=label)
 
 
-def _sum_tree(nodes: Sequence[Node], *, prefix: str) -> Node:
+def sum_tree(nodes: Sequence[Node], *, prefix: str = "sum") -> Node:
     """Sum nodes with a balanced pairwise tree, left to right.
 
     A balanced tree rather than a left-to-right chain: identical node count, but logarithmic depth,
     which exposes the parallelism a scheduler exists to exploit. Chaining would make every series a
     serial dependency. The pairing order is specified exactly because it fixes both the node count
     and the floating-point summation order, which is what makes the numeric tests reproducible.
+    Emits ``len(nodes) - 1`` ``add`` nodes.
 
     Args:
         nodes: Terms to sum; must be non-empty.
@@ -195,8 +197,14 @@ def _sum_tree(nodes: Sequence[Node], *, prefix: str) -> Node:
 
     Returns:
         The node holding the total. A single input is returned unchanged, emitting no nodes.
+
+    Raises:
+        ValueError: If ``nodes`` is empty.
+        ShapeMismatchError: If the terms differ in shape.
     """
     current = list(nodes)
+    if not current:
+        raise ValueError("sum_tree needs at least one node")
     level = 0
     while len(current) > 1:
         nxt: list[Node] = []
@@ -267,7 +275,7 @@ def _maclaurin(x: Node, terms: int, *, parity: Parity, alternate: bool, prefix: 
         )
         for index, power in enumerate(powers)
     ]
-    return _sum_tree(scaled, prefix=prefix)
+    return sum_tree(scaled, prefix=prefix)
 
 
 def sin(x: Node, *, terms: int = 8, label_prefix: str = "sin") -> Node:
