@@ -5,7 +5,7 @@ The head node gets a fresh public IP on every cluster re-boot, which makes a han
 someone else's address space and fails in confusing ways. So the variable is an *override*,
 not a requirement — when it is unset, every live remote command asks the cluster itself via
 ``pcluster describe-cluster`` and uses the address it reports. Dry-run never queries anything
-(P1) and simply carries the placeholder through the printed commands.
+and simply carries the placeholder through the printed commands.
 """
 
 import dataclasses
@@ -86,14 +86,14 @@ def resolve_head_node(settings: Settings, *, dry_run: bool) -> Settings:
 
     require_tools("pcluster")
     try:
-        completed = run(describe_argv(settings), dry_run=False)
+        completed = run(describe_argv(settings))
     except HpcctlError as exc:
         raise ClusterStateError(
             f"could not discover the head node of cluster {settings.cluster_name!r}: {exc.message}",
             hint="Does the cluster exist? Create it with 'hpcctl boot'.",
         ) from exc
     try:
-        payload = json.loads(completed.stdout if completed else "")
+        payload = json.loads(completed.stdout)
     except json.JSONDecodeError as exc:
         raise ClusterStateError(
             f"could not parse pcluster output while discovering the head node: {exc.msg}"

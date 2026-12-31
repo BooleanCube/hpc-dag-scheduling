@@ -47,7 +47,7 @@ class TestResultDirConvention:
 
 class TestCli:
     def test_dry_run_needs_nothing(self, runner: CliRunner) -> None:
-        """P1: dry-run completes offline with a completely empty environment."""
+        """Dry-run completes offline with a completely empty environment."""
         result = runner.invoke(app, ["result", "--dry-run", "42"], env=blank_env())
         assert result.exit_code == 0, result.stdout + result.stderr
 

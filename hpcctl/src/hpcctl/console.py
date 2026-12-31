@@ -110,7 +110,7 @@ def render_command(argv: Sequence[str]) -> None:
     Args:
         argv: Command as an argument vector.
     """
-    _stdout.print(Syntax(shlex.join(argv), "bash", word_wrap=True, theme="ansi_dark"))
+    _stdout.print(Syntax(format_command(argv), "bash", word_wrap=True, theme="ansi_dark"))
 
 
 def format_command(argv: Sequence[str]) -> str:

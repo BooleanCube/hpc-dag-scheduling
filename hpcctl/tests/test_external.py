@@ -13,16 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from hpcctl.config import Settings
 from hpcctl.console import format_command
 from hpcctl.errors import ExternalCommandError, ToolMissingError
 from hpcctl.external import (
-    find_tool,
-    require_tool,
     require_tools,
     run,
-    scp_argv,
-    ssh_argv,
 )
 
 
@@ -61,25 +56,10 @@ def install(directory: Path, name: str, body: str) -> Path:
 
 
 class TestDiscovery:
-    def test_find_tool_returns_none_when_absent(self, fake_bin: Path) -> None:
-        assert find_tool("definitely-not-a-tool") is None
-
-    def test_find_tool_locates_an_installed_tool(self, fake_bin: Path) -> None:
-        install(fake_bin, "faketool", "exit 0")
-        assert find_tool("faketool") is not None
-
-    def test_require_tool_raises_when_absent(self) -> None:
-        with pytest.raises(ToolMissingError, match="not on PATH"):
-            require_tool("definitely-not-a-tool")
-
-    def test_require_tool_exit_code_is_five(self) -> None:
-        with pytest.raises(ToolMissingError) as excinfo:
-            require_tool("pcluster")
+    def test_a_missing_tool_exits_five_with_an_actionable_hint(self) -> None:
+        with pytest.raises(ToolMissingError, match="not on PATH") as excinfo:
+            require_tools("pcluster")
         assert int(excinfo.value.code) == 5
-
-    def test_hint_is_actionable(self) -> None:
-        with pytest.raises(ToolMissingError) as excinfo:
-            require_tool("pcluster")
         assert excinfo.value.hint is not None
         assert "aws-parallelcluster" in excinfo.value.hint
 
@@ -94,61 +74,53 @@ class TestDiscovery:
         install(fake_bin, "toolb", "exit 0")
         found = require_tools("toola", "toolb")
         assert set(found) == {"toola", "toolb"}
+        assert all(Path(path).is_absolute() for path in found.values())
 
 
 class TestRun:
-    def test_dry_run_returns_none_without_executing(self, tmp_path: Path) -> None:
+    def test_executes(self, tmp_path: Path) -> None:
         marker = tmp_path / "touched"
-        result = run(["touch", str(marker)], dry_run=True)
-        assert result is None
-        assert not marker.exists()
-
-    def test_executes_when_not_dry_run(self, tmp_path: Path) -> None:
-        marker = tmp_path / "touched"
-        result = run(["touch", str(marker)], dry_run=False)
-        assert result is not None
+        run(["touch", str(marker)])
         assert marker.exists()
 
     def test_captures_stdout(self) -> None:
-        result = run(["echo", "hello"], dry_run=False)
-        assert result is not None
+        result = run(["echo", "hello"])
         assert result.stdout.strip() == "hello"
 
     def test_non_zero_raises_by_default(self, fake_bin: Path) -> None:
         install(fake_bin, "failing", "exit 3")
         with pytest.raises(ExternalCommandError) as excinfo:
-            run(["failing"], dry_run=False)
+            run(["failing"])
         assert excinfo.value.returncode == 3
 
     def test_failure_exit_code_is_six(self, fake_bin: Path) -> None:
         install(fake_bin, "failing", "exit 1")
         with pytest.raises(ExternalCommandError) as excinfo:
-            run(["failing"], dry_run=False)
+            run(["failing"])
         assert int(excinfo.value.code) == 6
 
     def test_check_false_tolerates_failure(self, fake_bin: Path) -> None:
         install(fake_bin, "failing", "exit 7")
-        result = run(["failing"], dry_run=False, check=False)
-        assert result is not None
+        result = run(["failing"], check=False)
         assert result.returncode == 7
 
     def test_stderr_is_carried_on_the_error(self, fake_bin: Path) -> None:
         install(fake_bin, "noisy", "echo 'went wrong' >&2; exit 1")
         with pytest.raises(ExternalCommandError) as excinfo:
-            run(["noisy"], dry_run=False)
+            run(["noisy"])
         assert "went wrong" in excinfo.value.stderr
 
     def test_stdout_is_carried_when_stderr_is_empty(self, fake_bin: Path) -> None:
-        """Pcluster reports validation failures as JSON on stdout (observed on first live boot)."""
+        """Pcluster reports validation failures as JSON on stdout."""
         install(fake_bin, "stdout-failer", "echo 'Invalid cluster configuration.'; exit 1")
         with pytest.raises(ExternalCommandError) as excinfo:
-            run(["stdout-failer"], dry_run=False)
+            run(["stdout-failer"])
         assert "Invalid cluster configuration." in excinfo.value.stderr
 
     def test_missing_executable_becomes_tool_missing(self) -> None:
         """Exit 5, not a raw FileNotFoundError traceback."""
         with pytest.raises(ToolMissingError):
-            run(["definitely-not-a-tool"], dry_run=False)
+            run(["definitely-not-a-tool"])
 
     def test_never_uses_a_shell(self) -> None:
         """A shell string would turn any env-derived path into an injection vector.
@@ -169,8 +141,7 @@ class TestRun:
         spaced = tmp_path / "a directory with spaces"
         spaced.mkdir()
         target = spaced / "file"
-        result = run(["touch", str(target)], dry_run=False)
-        assert result is not None
+        run(["touch", str(target)])
         assert target.exists()
 
 
@@ -192,43 +163,3 @@ class TestQuoting:
 
     def test_simple_commands_are_left_unquoted(self) -> None:
         assert format_command(["ls", "-la"]) == "ls -la"
-
-
-class TestSshPolicy:
-    def test_ssh_uses_accept_new(self, settings: Settings) -> None:
-        argv = ssh_argv(key_path="/k", user="ubuntu", host="h")
-        assert "StrictHostKeyChecking=accept-new" in argv
-
-    def test_ssh_never_disables_host_key_checking(self) -> None:
-        argv = ssh_argv(key_path="/k", user="ubuntu", host="h")
-        joined = " ".join(argv)
-        assert "StrictHostKeyChecking=no" not in joined
-        assert "UserKnownHostsFile" not in joined
-
-    def test_ssh_target_format(self) -> None:
-        argv = ssh_argv(key_path="/k", user="ubuntu", host="1.2.3.4")
-        assert "ubuntu@1.2.3.4" in argv
-
-    def test_ssh_remote_command_is_a_single_argv_element(self) -> None:
-        argv = ssh_argv(key_path="/k", user="u", host="h", remote_command="squeue --long")
-        assert argv[-1] == "squeue --long"
-
-    def test_ssh_without_a_remote_command(self) -> None:
-        argv = ssh_argv(key_path="/k", user="u", host="h")
-        assert argv[-1] == "u@h"
-
-    def test_scp_target_format(self) -> None:
-        argv = scp_argv(key_path="/k", local="/l", user="u", host="h", remote="/r")
-        assert argv[-1] == "u@h:/r"
-
-    def test_scp_uses_accept_new(self) -> None:
-        assert "StrictHostKeyChecking=accept-new" in scp_argv(
-            key_path="/k", local="/l", user="u", host="h", remote="/r"
-        )
-
-    def test_key_path_is_passed_by_path_not_contents(self, tmp_path: Path) -> None:
-        key = tmp_path / "id_rsa"
-        key.write_text("SECRET", encoding="utf-8")
-        argv = ssh_argv(key_path=str(key), user="u", host="h")
-        assert str(key) in argv
-        assert "SECRET" not in " ".join(argv)

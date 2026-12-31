@@ -59,14 +59,13 @@ def render_sbatch(settings: Settings, *, dag_remote_path: str, job_name: str) ->
         # The job runs with its working directory set to a per-job result directory on the
         # shared filesystem, so anything the engine writes to its cwd is collected later by
         # `hpcctl result <job id>` without the engine needing to know about paths.
-        f'RESULT_DIR="{settings.remote_dag_dir}/results/${{SLURM_JOB_ID}}"',
+        f'RESULT_DIR="{remote_results_dir(settings, "${SLURM_JOB_ID}")}"',
         'mkdir -p "${RESULT_DIR}"',
         'cd "${RESULT_DIR}"',
         "",
         'echo "job ${SLURM_JOB_ID} on ${SLURM_JOB_NUM_NODES} node(s), ${SLURM_NTASKS} task(s)"',
         # srun by absolute path: sbatch propagates the *submitting* environment into the job,
         # and hpcctl submits over a non-interactive ssh whose PATH lacks Slurm's bin directory.
-        # Observed live as "srun: command not found" on an otherwise healthy job.
         #
         # --distribution=cyclic pins the placement the geometry relies on: with N+1 ranks on
         # N nodes, round-robin gives every node one worker and wraps the final rank -- the
@@ -95,12 +94,11 @@ def remote_dag_path(settings: Settings, dag_filename: str) -> str:
 def remote_results_dir(settings: Settings, job_id: str) -> str:
     """Return the shared-filesystem directory one job's engine outputs land in.
 
-    Must mirror the ``RESULT_DIR`` the batch script computes from ``SLURM_JOB_ID``: this is
-    the read side of that convention, used by ``hpcctl result``.
+    The batch script writes there and ``hpcctl result`` reads from there.
 
     Args:
         settings: Resolved settings supplying the remote DAG directory.
-        job_id: Numeric Slurm job ID.
+        job_id: Numeric Slurm job ID, or the shell variable that holds it.
 
     Returns:
         The absolute remote directory path.

@@ -1,6 +1,6 @@
 """Shared Typer options and per-command helpers.
 
-The ``--dry-run/--execute`` pair lives here rather than being retyped in five modules so the
+The ``--dry-run/--execute`` pair lives here rather than being retyped in every module so the
 wording and default cannot drift apart between commands.
 """
 
@@ -21,10 +21,8 @@ DryRunOption = Annotated[
 ]
 """Every AWS-touching command carries this identical pair.
 
-Commands default to ``--execute`` (owner's decision, 2026-08-29, now that the pipeline is
-verified): the daily loop should not need a flag per command. ``--dry-run`` previews any
-command for free, and the ``HPCCTL_DRY_RUN`` environment kill switch still forces dry-run
-globally when nobody should be spending money.
+Commands execute by default, so the daily loop needs no flag. ``--dry-run`` previews any command for
+free, and the ``HPCCTL_DRY_RUN`` environment variable forces it everywhere.
 """
 
 StrictOption = Annotated[
@@ -52,8 +50,7 @@ EmitDirOption = Annotated[
 def resolve_dry_run(dry_run: bool) -> bool:
     """Apply the ``HPCCTL_DRY_RUN`` global kill switch.
 
-    A kill switch that a flag cannot override is worth more than flag-precedence purity while
-    the AWS account does not exist, so this defeats ``--execute`` rather than deferring to it.
+    It overrides ``--execute``: a kill switch that a flag can defeat protects nobody.
 
     Args:
         dry_run: The value parsed from ``--dry-run/--execute``.

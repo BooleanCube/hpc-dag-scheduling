@@ -16,7 +16,6 @@ from hpcctl.commands.submit import _default_job_name
 from hpcctl.config import Settings, default_schema_path, load_settings
 from hpcctl.errors import HpcctlError, InvalidConfigError
 from hpcctl.exit_codes import ExitCode
-from hpcctl.external import require_tool
 from hpcctl.validation import schema_version
 
 
@@ -195,13 +194,6 @@ class TestSchemaHelpers:
             }
         }
         assert schema_version(schema) is None
-
-
-class TestToolDiscoverySuccess:
-    def test_require_tool_returns_an_absolute_path(self) -> None:
-        found = require_tool("bash")
-        assert Path(found).is_absolute()
-        assert Path(found).exists()
 
 
 class TestMain:

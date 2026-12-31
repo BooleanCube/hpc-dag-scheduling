@@ -157,7 +157,7 @@ class TestBootLive:
         """Surface the tool's own diagnostic.
 
         pcluster explains failures on stdout; hiding that sends the operator off to re-run
-        the command by hand just to see why it failed (observed on first live boot).
+        the command by hand just to see why it failed.
         """
         tools.install(
             "pcluster", stdout='{"message": "Invalid cluster configuration."}', exit_code=1
@@ -216,6 +216,12 @@ class TestStatusLive:
         assert result.exit_code == 0
         assert "queue unavailable" in result.stderr
         assert "CREATE_COMPLETE" in result.stdout
+
+    def test_an_empty_queue_is_reported_as_empty(self, runner: CliRunner, tools: Recorder) -> None:
+        tools.install("ssh", stdout="JOBID NAME STATE NODES TIME\n")
+        result = runner.invoke(app, ["status", "--execute"], env=blank_env(**LIVE_ENV))
+        assert "<no jobs>" in result.stdout
+        assert "dry-run" not in result.stdout
 
     def test_queue_rows_are_tabulated(self, runner: CliRunner, tools: Recorder) -> None:
         tools.install(
@@ -334,7 +340,7 @@ class TestSubmitLive:
         """Create the remote DAG directory before copying into it.
 
         Without the mkdir the very first submit against a new cluster fails with
-        "No such file or directory" (observed on first live run).
+        "No such file or directory".
         """
         runner.invoke(app, ["submit", "--execute", str(valid_dag)], env=blank_env(**LIVE_ENV))
         calls = tools.calls()

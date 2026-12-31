@@ -15,7 +15,6 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
-from hpcctl.config import default_schema_path
 from hpcctl.errors import DagValidationError, HpcctlError
 from hpcctl.exit_codes import ExitCode
 
@@ -30,14 +29,14 @@ class SchemaLoadError(HpcctlError):
     code = ExitCode.CONFIG
 
 
-def load_schema(path: Path | None = None) -> dict[str, Any]:
-    """Load the DAG JSON Schema from ``/shared/dag_schema.json``.
+def load_schema(path: Path) -> dict[str, Any]:
+    """Load the DAG JSON Schema.
 
     ``check_schema`` is called once here so a corrupted contract is reported as a contract bug
     rather than surfacing later as a confusing DAG error.
 
     Args:
-        path: Schema location. Defaults to the repository contract when omitted.
+        path: Schema location.
 
     Returns:
         The parsed schema document.
@@ -46,8 +45,6 @@ def load_schema(path: Path | None = None) -> dict[str, Any]:
         SchemaLoadError: If the schema is absent, is not JSON, or is not a valid draft 2020-12
             schema.
     """
-    if path is None:
-        path = default_schema_path()
     if not path.is_file():
         raise SchemaLoadError(
             f"DAG schema not found at {path}",
@@ -94,7 +91,7 @@ def major_of(version: str) -> str:
     """Return the major component of a semantic version string.
 
     Args:
-        version: A version such as ``"1.1.0"``.
+        version: A version such as ``"1.3.0"``.
 
     Returns:
         The text before the first dot.
@@ -102,7 +99,7 @@ def major_of(version: str) -> str:
     return version.split(".", 1)[0]
 
 
-def validate_dag_file(path: Path, *, schema_path: Path | None = None) -> dict[str, Any]:
+def validate_dag_file(path: Path, *, schema_path: Path) -> dict[str, Any]:
     """Parse and validate a serialized DAG document.
 
     Errors are collected with ``sorted(iter_errors(doc), key=str)`` so every problem is reported
@@ -110,7 +107,7 @@ def validate_dag_file(path: Path, *, schema_path: Path | None = None) -> dict[st
 
     Args:
         path: Path to the serialized DAG JSON file.
-        schema_path: Optional override for the contract location.
+        schema_path: Location of the contract.
 
     Returns:
         The parsed document, when valid.
@@ -153,8 +150,8 @@ def validate_dag_file(path: Path, *, schema_path: Path | None = None) -> dict[st
 def check_version_compatibility(document: dict[str, Any], schema: dict[str, Any]) -> str | None:
     """Compare a document's declared contract version against the loaded contract.
 
-    Schema 1.1.0's compatibility rule is that major mismatches are incompatible, and catching
-    that locally is much cheaper than catching it after a job launches. This returns a warning
+    Different major versions are incompatible, and catching that locally is much cheaper than
+    catching it after a job launches. This returns a warning
     rather than raising, because the schema is the authority: if the document validates
     structurally, it is loadable.
 

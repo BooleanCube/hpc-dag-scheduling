@@ -11,14 +11,16 @@ from pathlib import Path
 from typing import Annotated, Final
 
 import typer
+from rich.table import Table
 
 from hpcctl import console
 from hpcctl.commands.options import DryRunOption, StrictOption, resolve_dry_run
-from hpcctl.config import REQUIRED_FOR_REMOTE, Settings, load_settings
+from hpcctl.config import REQUIRED_TO_USE, Settings, load_settings
 from hpcctl.discovery import resolve_head_node
 from hpcctl.errors import ClusterStateError, InvalidConfigError
-from hpcctl.external import require_tools, run, scp_fetch_argv
+from hpcctl.external import require_tools, run
 from hpcctl.generators.sbatch import remote_results_dir
+from hpcctl.remote import scp_from_argv
 
 JOB_ID_FORM: Final[re.Pattern[str]] = re.compile(r"^\d{1,32}$")
 """Slurm job IDs are numeric; anything else must not reach a remote shell path."""
@@ -48,7 +50,7 @@ def result(
             hint="Use the ID printed by 'hpcctl submit' or shown by 'hpcctl status'.",
         )
     dry_run = resolve_dry_run(dry_run)
-    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_FOR_REMOTE)
+    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_TO_USE)
     settings = resolve_head_node(settings, dry_run=dry_run)
 
     target = out_dir / job_id
@@ -68,8 +70,8 @@ def result(
     target.mkdir(parents=True, exist_ok=True)
     fetched_anything = False
     for label, argv in fetches:
-        completed = run(argv, dry_run=False, check=False)
-        if completed is not None and completed.returncode == 0:
+        completed = run(argv, check=False)
+        if completed.returncode == 0:
             fetched_anything = True
         else:
             console.render_warning(f"no {label} found for job {job_id}")
@@ -96,28 +98,16 @@ def _fetches(settings: Settings, job_id: str, target: Path) -> list[tuple[str, l
     Returns:
         ``(label, argv)`` pairs, in download order.
     """
-
-    def fetch(remote: str, *, recursive: bool = False) -> list[str]:
-        return scp_fetch_argv(
-            key_path=settings.ssh_key_path,
-            user=settings.ssh_user,
-            host=settings.head_node_host,
-            remote=remote,
-            local=str(target),
-            recursive=recursive,
-        )
-
+    logs = f"{settings.remote_dag_dir}/*-{job_id}"
+    files = f"{remote_results_dir(settings, job_id)}/*"
     return [
-        ("stdout log", fetch(f"{settings.remote_dag_dir}/*-{job_id}.out")),
-        ("stderr log", fetch(f"{settings.remote_dag_dir}/*-{job_id}.err")),
-        (
-            "engine result files",
-            fetch(f"{remote_results_dir(settings, job_id)}/*", recursive=True),
-        ),
+        ("stdout log", scp_from_argv(settings, f"{logs}.out", target)),
+        ("stderr log", scp_from_argv(settings, f"{logs}.err", target)),
+        ("engine result files", scp_from_argv(settings, files, target, recursive=True)),
     ]
 
 
-def _downloaded_table(target: Path) -> object:
+def _downloaded_table(target: Path) -> Table:
     """Build the summary table of everything now sitting in the local result directory.
 
     Args:

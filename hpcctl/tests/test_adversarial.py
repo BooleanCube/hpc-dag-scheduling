@@ -1,7 +1,7 @@
 """Adversarial tests: deliberate attempts to make hpcctl spend money or emit a broken artifact.
 
-The other suites confirm documented behaviour. This one attacks it, along four axes the user
-called out plus the safety rails behind them:
+The other suites confirm documented behaviour. This one attacks it, along four axes plus the
+safety rails behind them:
 
 1. No credential, account ID, key name, subnet ID, or routable IP may appear in the source, the
    fixtures, the committed ``.env.example``, or anything the CLI writes or prints.
@@ -17,9 +17,8 @@ Underneath all four sits the rail that matters most: no dry-run path may execute
 :class:`TestNothingExecutes` monkeypatches :func:`subprocess.run` to raise and drives every
 command through every dry-run route.
 
-Three regression classes at the end pin bugs this pass found: an unvalidated ``--job-name`` that
-escaped the run directory, injected into a remote shell command, and corrupted the ``#SBATCH``
-block; and an unquoted ``rsync -e`` transport that split an SSH key path on its spaces.
+The last class covers ``--job-name``, which becomes a file name, part of a remote shell command, and
+a line of the ``#SBATCH`` block.
 """
 
 from __future__ import annotations
@@ -37,7 +36,6 @@ from conftest import blank_env, valid_dag_document
 from typer.testing import CliRunner
 
 from hpcctl.cli import app
-from hpcctl.commands.deploy import _rsync_argv
 from hpcctl.commands.submit import JOB_NAME_PATTERN
 from hpcctl.config import Settings, load_settings
 from hpcctl.console import RAW_DELIMITER
@@ -617,16 +615,8 @@ class TestDryRunArtifactsAreReal:
 
     def test_a_config_full_of_placeholders_still_parses(self, settings: Settings) -> None:
         """``<<<UNSET:NAME>>>`` is a legal YAML scalar, which is the point of the format."""
-        document = yaml.safe_load(render_cluster_config(settings, bootstrap_url=None))
+        document = yaml.safe_load(render_cluster_config(settings, bootstrap_url="s3://b/k.sh"))
         assert document["HeadNode"]["Ssh"]["KeyName"].startswith("<<<UNSET:")
-
-    def test_omitting_the_bootstrap_url_drops_the_hook_and_the_grant(
-        self, settings: Settings
-    ) -> None:
-        document = yaml.safe_load(render_cluster_config(settings, bootstrap_url=None))
-        assert "CustomActions" not in document["HeadNode"]
-        assert "Iam" not in document["HeadNode"]
-        assert "CustomActions" not in document["Scheduling"]["SlurmQueues"][0]
 
     @pytest.mark.parametrize(
         "payload",
@@ -729,17 +719,12 @@ class TestDryRunArtifactsAreReal:
         """
         import shlex
 
-        from hpcctl.external import ssh_argv
         from hpcctl.generators.bootstrap import upload_argv
+        from hpcctl.remote import ssh_argv
 
         candidates = [
             upload_argv(settings),
-            ssh_argv(
-                key_path=settings.ssh_key_path,
-                user=settings.ssh_user,
-                host=settings.head_node_host,
-                remote_command="sbatch /shared/dags/j.sbatch.generated",
-            ),
+            ssh_argv(settings, "sbatch /shared/dags/j.sbatch.generated"),
         ]
         for argv in candidates:
             assert shlex.split(shlex.join(argv)) == list(argv)
@@ -816,7 +801,7 @@ class TestSubmitValidation:
         """A vector-vector dot serializes ``output_shape: []`` and must be accepted."""
         document: dict[str, Any] = {
             "metadata": {
-                "schema_version": "1.1.0",
+                "schema_version": "1.3.0",
                 "dag_id": "rank-zero",
                 "ordering": "topological",
             },
@@ -883,7 +868,7 @@ class TestSubmitValidation:
             )
         document = {
             "metadata": {
-                "schema_version": "1.1.0",
+                "schema_version": "1.3.0",
                 "dag_id": "huge",
                 "ordering": "topological",
             },
@@ -1135,46 +1120,3 @@ class TestJobNameValidationRegression:
         )
         for artifact in run_dir.glob("*.sbatch.generated"):
             assert "INJECTED" not in artifact.read_text(encoding="utf-8")
-
-
-class TestRsyncTransportQuotingRegression:
-    """Regression: the ``rsync -e`` transport was built with an f-string, not shell quoting.
-
-    rsync splits the ``-e`` value into words itself, honouring quotes. An unquoted key path
-    containing a space was therefore torn in two and ssh received the wrong identity file --
-    exactly the failure ``shlex.join`` exists to prevent, and which the design warns about in
-    §7 before this line reintroduced it.
-    """
-
-    def test_a_key_path_containing_spaces_survives_word_splitting(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        import shlex
-
-        monkeypatch.setenv("HPCCTL_SSH_KEY_PATH", "/home/my user/.ssh/id_rsa")
-        argv = _rsync_argv(load_settings(live=False), tmp_path)
-        transport = argv[argv.index("-e") + 1]
-        assert shlex.split(transport) == [
-            "ssh",
-            "-i",
-            "/home/my user/.ssh/id_rsa",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-        ]
-
-    def test_an_ordinary_key_path_is_left_unquoted(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        monkeypatch.setenv("HPCCTL_SSH_KEY_PATH", "/home/u/.ssh/id_rsa")
-        argv = _rsync_argv(load_settings(live=False), tmp_path)
-        transport = argv[argv.index("-e") + 1]
-        assert transport == "ssh -i /home/u/.ssh/id_rsa -o StrictHostKeyChecking=accept-new"
-
-    def test_host_key_policy_is_never_weakened(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        monkeypatch.setenv("HPCCTL_SSH_KEY_PATH", "/home/my user/.ssh/id_rsa")
-        transport = " ".join(_rsync_argv(load_settings(live=False), tmp_path))
-        assert "StrictHostKeyChecking=accept-new" in transport
-        assert "StrictHostKeyChecking=no" not in transport
-        assert "UserKnownHostsFile=/dev/null" not in transport

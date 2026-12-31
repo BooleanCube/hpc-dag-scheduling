@@ -8,7 +8,7 @@ from rich.panel import Panel
 
 from hpcctl import console
 from hpcctl.commands.options import DryRunOption, StrictOption, resolve_dry_run
-from hpcctl.config import REQUIRED_FOR_CLUSTER, Settings, load_settings
+from hpcctl.config import REQUIRED_TO_USE, Settings, load_settings
 from hpcctl.errors import AbortedError
 from hpcctl.external import require_tools, run
 
@@ -30,7 +30,7 @@ def destroy(
     reflexively, which is precisely the habit this UX exists to prevent.
     """
     dry_run = resolve_dry_run(dry_run)
-    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_FOR_CLUSTER)
+    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_TO_USE)
     argv = _delete_argv(settings)
 
     if dry_run:
@@ -41,8 +41,8 @@ def destroy(
 
     _confirm(settings, yes=yes)
     require_tools("pcluster")
-    completed = run(argv, dry_run=False)
-    if completed is not None and completed.stdout:
+    completed = run(argv)
+    if completed.stdout:
         console.out().print(completed.stdout.strip())
     console.render_notice(
         f"deletion of {settings.cluster_name!r} requested; it completes asynchronously"

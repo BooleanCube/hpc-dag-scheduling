@@ -81,8 +81,8 @@ How the module works, and the decisions that keep it safe to operate:
 - **Layout.** `commands/` (one module per command) → `generators/` (pure functions:
   settings in, artifact text out — cluster YAML, sbatch scripts, the packaged
   `bootstrap/install_engine_deps.sh`) → `external.py` (subprocess wrapper; always argv lists,
-  never `shell=True`; dry-run prints via `shlex.join` so output is paste-able) →
-  `config.py` (sole reader of the environment) → `discovery.py` (head-node resolution).
+  never `shell=True`) and `remote.py` (every ssh, scp and rsync command line) → `config.py`
+  (sole reader of the environment) → `discovery.py` (head-node resolution).
 - **Dry-run runs fully offline.** No credentials, tools, network, or env vars needed: unset
   required values become `<<<UNSET:NAME>>>` placeholders (valid YAML, rejected by every AWS
   API, impossible to mistake for real). Live runs fail on missing config before the first
@@ -98,8 +98,7 @@ How the module works, and the decisions that keep it safe to operate:
   cluster ran is answerable from its config, and re-uploads are idempotent. The same script
   provisions cluster nodes and dev boxes.
 - **Slurm tools are invoked by absolute path** (`HPCCTL_SLURM_BIN`, default `/opt/slurm/bin`):
-  non-interactive SSH shells and sbatch-propagated environments do not have Slurm on PATH —
-  both bit on the first live run.
+  non-interactive SSH shells and sbatch-propagated environments do not have Slurm on PATH.
 - **SSH policy:** `StrictHostKeyChecking=accept-new` (pins after first contact), never `no`;
   key *contents* are never read or printed.
 - **Byte-exact output on demand:** `--raw` bypasses the rich renderer (which reflows long

@@ -9,7 +9,7 @@ from hpcctl.commands.options import (
     artifact_dir,
     resolve_dry_run,
 )
-from hpcctl.config import REQUIRED_ALWAYS, load_settings
+from hpcctl.config import REQUIRED_TO_CREATE, load_settings
 from hpcctl.external import require_tools, run
 from hpcctl.generators.bootstrap import (
     bootstrap_digest,
@@ -33,7 +33,7 @@ def boot(
     ``pcluster create-cluster`` invocation -- and writes them to the run directory.
     """
     dry_run = resolve_dry_run(dry_run)
-    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_ALWAYS)
+    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_TO_CREATE)
 
     script = bootstrap_text()
     digest = bootstrap_digest()
@@ -59,10 +59,10 @@ def boot(
     # Order matters: each step is a precondition for the next.
     require_tools("aws", "pcluster")
     console.render_notice(f"publishing bootstrap script to {url}")
-    run(upload, dry_run=False)
+    run(upload)
     console.render_notice(f"creating cluster {settings.cluster_name!r} in {settings.region}")
-    completed = run(create, dry_run=False)
-    if completed is not None and completed.stdout:
+    completed = run(create)
+    if completed.stdout:
         console.out().print(completed.stdout.strip())
     console.render_notice("cluster creation is asynchronous; poll it with 'hpcctl status'")
 

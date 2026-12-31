@@ -2,7 +2,7 @@
 
 Two things here are load-bearing. :func:`clean_env` strips every variable the CLI reads, so a
 developer's own exported ``AWS_REGION`` cannot make a test pass that would fail in CI -- and it is
-what lets the suite assert the P1 guarantee that dry-run works with *nothing* set. The autouse
+what lets the suite assert that dry-run works with *nothing* set. The autouse
 chdir keeps generated artifacts inside ``tmp_path`` instead of polluting the repository.
 
 No test in this suite may require network, credentials, ``pcluster``, or ``aws``.
@@ -75,18 +75,11 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_aws_tools(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    """Hide real ``pcluster``/``aws`` installs from tool discovery, restoring the suite's premise.
+    """Hide the real ``pcluster``, ``aws`` and ``cmake`` from tool discovery.
 
-    The suite was written on a box with neither tool installed, and several ``--execute`` tests
-    rely on that: with ``aws-parallelcluster`` in the project venv and the AWS CLI at
-    ``/usr/local/bin``, a test that expects exit 5 would instead *really invoke*
-    ``pcluster describe-cluster`` -- or, with credentials configured,
-    ``pcluster delete-cluster``. Tests must never be one install away from touching AWS, so
-    absence is enforced here rather than assumed.
-
-    ``cmake`` is hidden for the same reason since deploy started building the engine: an
-    ``--execute`` deploy test that slips past this would really compile the C++ engine on the
-    developer's machine, once per test (observed: the suite went from 15s to 150s).
+    Several ``--execute`` tests expect exit 5, "tool missing". With the tools installed they would
+    really call ``pcluster delete-cluster`` or compile the engine, so absence is enforced here
+    rather than assumed.
 
     Only genuine installs are hidden: a resolution under pytest's own temp root is a recording
     stand-in that ``test_live_execution.py`` prepended to PATH, and must keep working.
@@ -171,7 +164,7 @@ def schema_path() -> Path:
 
 
 def valid_dag_document() -> dict[str, Any]:
-    """Build a DAG document that conforms to contract 1.1.0.
+    """Build a DAG document that conforms to the contract.
 
     Written by hand rather than generated with the ``frontend`` package: ``hpcctl`` validates the
     contract, not the builder, and must not import ``frontend``.
@@ -181,7 +174,7 @@ def valid_dag_document() -> dict[str, Any]:
     """
     return {
         "metadata": {
-            "schema_version": "1.1.0",
+            "schema_version": "1.3.0",
             "dag_id": "bench-matmul-001",
             "ordering": "topological",
             "created_at": "2026-08-16T12:00:00Z",

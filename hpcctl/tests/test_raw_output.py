@@ -127,7 +127,9 @@ class TestRichIsLossy:
     """The negative control: rendered output is not the artifact."""
 
     def test_rendered_bootstrap_is_not_byte_identical(self, runner: CliRunner) -> None:
-        result = runner.invoke(app, ["--no-color", "boot", "--dry-run"], env=blank_env())
+        result = runner.invoke(
+            app, ["--no-color", "boot", "--dry-run"], env=blank_env(COLUMNS="80")
+        )
         assert result.exit_code == 0
         assert bootstrap_text() not in result.stdout
 

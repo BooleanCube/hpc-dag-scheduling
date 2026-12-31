@@ -1,10 +1,8 @@
 """End-to-end CLI tests.
 
-:class:`TestP1DryRunNeedsNothing` is the most important class in the suite. It asserts the
+:class:`TestDryRunNeedsNothing` is the most important class in the suite. It asserts the
 governing constraint of the whole design: every dry-run completes with no AWS credentials, no
-``pcluster``, no ``aws``, no network, and no environment variables set. If that ever breaks, the
-CLI becomes untestable until the AWS account exists, which is the outcome the architecture is
-built to avoid.
+``pcluster``, no ``aws``, no network, and no environment variables set.
 
 No test here may require network, credentials, ``pcluster``, or ``aws``.
 """
@@ -44,7 +42,7 @@ class TestHelpAndVersion:
         assert result.exit_code == ExitCode.USAGE
 
 
-class TestP1DryRunNeedsNothing:
+class TestDryRunNeedsNothing:
     """Dry-run must work offline with a completely empty environment."""
 
     def test_boot(self, runner: CliRunner) -> None:
@@ -491,10 +489,6 @@ class TestNoColor:
         result = runner.invoke(app, ["status", "--dry-run"], env=blank_env(NO_COLOR="1"))
         assert "\x1b[" not in result.stdout
 
-    def test_verbose_is_accepted(self, runner: CliRunner) -> None:
-        result = runner.invoke(app, ["-v", "status", "--dry-run"], env=blank_env())
-        assert result.exit_code == 0
-
 
 class TestExitCodeContract:
     def test_codes_are_the_documented_values(self) -> None:
@@ -516,9 +510,9 @@ class TestExitCodeContract:
 
 
 class TestExecuteIsTheDefault:
-    """Owner's decision (2026-08-29): the daily loop should not need a flag per command.
+    """The daily loop should not need a flag per command.
 
-    The safety story moves to three rails: missing config fails before any AWS call (exit 3),
+    Three rails keep that safe: missing config fails before any AWS call (exit 3),
     ``--dry-run`` previews anything for free, and ``HPCCTL_DRY_RUN`` in the environment
     force-disables execution globally.
     """

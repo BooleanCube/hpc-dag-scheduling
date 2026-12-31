@@ -1,5 +1,6 @@
 """The ``status`` command: report cluster and Slurm queue state."""
 
+import dataclasses
 import json
 from typing import Annotated, Any
 
@@ -9,15 +10,15 @@ from rich.table import Table
 from hpcctl import console
 from hpcctl.commands.options import DryRunOption, StrictOption, resolve_dry_run
 from hpcctl.config import (
-    REQUIRED_FOR_CLUSTER,
-    REQUIRED_FOR_REMOTE,
+    REQUIRED_TO_USE,
     Settings,
     is_placeholder,
     load_settings,
 )
 from hpcctl.discovery import describe_argv, head_node_address
 from hpcctl.errors import ClusterStateError, HpcctlError
-from hpcctl.external import require_tools, run, ssh_argv
+from hpcctl.external import require_tools, run
+from hpcctl.remote import ssh_argv
 
 SQUEUE_FORMAT = "%.18i %.24j %.10T %.6D %.10M"
 """``squeue`` format: job ID, name, state, node count, elapsed."""
@@ -47,35 +48,32 @@ def status(
     reachable head node yet, and that is normal rather than an error. Exit 8 is reserved for a
     cluster that is absent or in a failed state.
 
-    A ``--watch`` mode existed as a flag but was never wired to a render loop, so it was
-    removed rather than shipped as a silent no-op; use ``watch -n5 'hpcctl status'`` instead.
+    To watch it, use ``watch -n5 'hpcctl status'``.
     """
     dry_run = resolve_dry_run(dry_run)
-    required = REQUIRED_FOR_CLUSTER | (REQUIRED_FOR_REMOTE if queue else frozenset())
-    settings = load_settings(live=not dry_run, strict=strict, required=required)
+    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_TO_USE)
 
     describe = describe_argv(settings)
-    squeue = _squeue_argv(settings, settings.head_node_host)
 
     if dry_run:
         console.render_artifact(
             "status queries (bash)",
             "\n".join(
                 console.format_command(argv)
-                for argv in ((describe, squeue) if queue else (describe,))
+                for argv in ((describe, _squeue_argv(settings)) if queue else (describe,))
             ),
             "bash",
         )
         console.out().print(_cluster_table(settings, None))
         if queue:
-            console.out().print(_queue_table([]))
+            console.out().print(_queue_table(None))
         console.render_notice("dry-run shows placeholder rows so the layout is reviewable")
         console.render_placeholder_warning(settings)
         return
 
     require_tools("pcluster")
-    completed = run(describe, dry_run=False)
-    payload = _parse_describe(completed.stdout if completed else "")
+    completed = run(describe)
+    payload = _parse_describe(completed.stdout)
     state = str(payload.get("clusterStatus", "UNKNOWN"))
     if state in FAILED_STATES:
         raise ClusterStateError(
@@ -93,33 +91,27 @@ def status(
         if not discovered:
             console.render_warning("queue unavailable: the cluster reports no head node address")
             return
-        squeue = _squeue_argv(settings, discovered)
+        settings = dataclasses.replace(settings, head_node_host=discovered)
     try:
         require_tools("ssh")
-        queue_result = run(squeue, dry_run=False)
+        queue_result = run(_squeue_argv(settings))
     except HpcctlError as exc:
         # A creating cluster has no reachable head node yet; that is not a failure.
         console.render_warning(f"queue unavailable: {exc.message}")
         return
-    console.out().print(_queue_table(_parse_squeue(queue_result.stdout if queue_result else "")))
+    console.out().print(_queue_table(_parse_squeue(queue_result.stdout)))
 
 
-def _squeue_argv(settings: Settings, host: str) -> list[str]:
+def _squeue_argv(settings: Settings) -> list[str]:
     """Build the SSH command that reads the Slurm queue.
 
     Args:
-        settings: Resolved settings supplying the SSH identity and Slurm location.
-        host: Head-node address, from the environment or from discovery.
+        settings: Resolved settings supplying the SSH identity, host and Slurm location.
 
     Returns:
         The ``ssh`` argument vector.
     """
-    return ssh_argv(
-        key_path=settings.ssh_key_path,
-        user=settings.ssh_user,
-        host=host,
-        remote_command=f"{settings.slurm_bin}/squeue --format='{SQUEUE_FORMAT}'",
-    )
+    return ssh_argv(settings, f"{settings.slurm_bin}/squeue --format='{SQUEUE_FORMAT}'")
 
 
 def _parse_describe(stdout: str) -> dict[str, Any]:
@@ -160,15 +152,11 @@ def _cluster_table(settings: Settings, payload: dict[str, Any] | None) -> Table:
     if payload is None:
         table.add_row(settings.cluster_name, "<dry-run>", settings.region, "<dry-run>", "<dry-run>")
         return table
-    head = payload.get("headNode")
-    head_ip = ""
-    if isinstance(head, dict):
-        head_ip = str(head.get("publicIpAddress") or head.get("privateIpAddress") or "")
     table.add_row(
         str(payload.get("clusterName", settings.cluster_name)),
         str(payload.get("clusterStatus", "UNKNOWN")),
         str(payload.get("region", settings.region)),
-        head_ip,
+        head_node_address(payload),
         str(payload.get("computeFleetStatus", "")),
     )
     return table
@@ -187,19 +175,21 @@ def _parse_squeue(stdout: str) -> list[tuple[str, ...]]:
     return [tuple(line.split()) for line in lines[1:]]
 
 
-def _queue_table(rows: list[tuple[str, ...]]) -> Table:
+def _queue_table(rows: list[tuple[str, ...]] | None) -> Table:
     """Build the Slurm queue table.
 
     Args:
-        rows: Parsed ``squeue`` rows; empty renders a placeholder line.
+        rows: Parsed ``squeue`` rows, or ``None`` in dry-run.
 
     Returns:
         A renderable rich table.
     """
     table = console.new_table("slurm queue", "job id", "name", "state", "nodes", "elapsed")
-    if not rows:
-        table.add_row("<none>", "<dry-run>", "<dry-run>", "-", "-")
+    if rows is None:
+        table.add_row(*["<dry-run>"] * 5)
         return table
+    if not rows:
+        table.add_row("<no jobs>", "", "", "", "")
     for row in rows:
         padded = (*row, *("",) * 5)[:5]
         table.add_row(*padded)

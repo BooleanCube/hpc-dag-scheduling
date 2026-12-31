@@ -12,6 +12,7 @@ invisible to the entire test suite.
 
 import functools
 from collections.abc import Callable
+from importlib import metadata
 from typing import Annotated, Any
 
 import typer
@@ -78,9 +79,6 @@ def root(
     no_color: Annotated[
         bool, typer.Option("--no-color", help="Disable colour and styling in all output.")
     ] = False,
-    verbose: Annotated[
-        bool, typer.Option("--verbose", "-v", help="Print additional diagnostic detail.")
-    ] = False,
 ) -> None:
     """Manage AWS ParallelCluster lifecycles for the HPC DAG scheduling baseline.
 
@@ -88,16 +86,12 @@ def root(
     commands for free. Setting ``HPCCTL_DRY_RUN`` refuses execution globally.
     """
     console.configure(no_color=no_color)
-    if verbose:
-        console.render_notice("verbose mode enabled")
 
 
 @app.command()
 def version() -> None:
     """Print the installed hpcctl version."""
-    from importlib.metadata import version as _version
-
-    typer.echo(_version("hpcctl"))
+    typer.echo(metadata.version("hpcctl"))
 
 
 app.command()(handled(boot))

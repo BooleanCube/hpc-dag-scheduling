@@ -10,11 +10,12 @@ import typer
 
 from hpcctl import console
 from hpcctl.commands.options import DryRunOption, RawOption, StrictOption, resolve_dry_run
-from hpcctl.config import REQUIRED_FOR_REMOTE, Settings, load_settings
+from hpcctl.config import REQUIRED_TO_USE, Settings, load_settings
 from hpcctl.discovery import resolve_head_node
 from hpcctl.errors import ExternalCommandError, InvalidConfigError
-from hpcctl.external import require_tools, run, scp_argv, ssh_argv
+from hpcctl.external import require_tools, run
 from hpcctl.generators.sbatch import remote_dag_path, remote_sbatch_path, render_sbatch
+from hpcctl.remote import scp_to_argv, ssh_argv
 from hpcctl.validation import check_version_compatibility, load_schema, validate_dag_file
 
 JOB_ID_PATTERN = re.compile(r"Submitted batch job (\d+)")
@@ -84,7 +85,7 @@ def submit(
     # --validate-only is a purely local operation, so it must not demand live-only
     # configuration (or discovery) even though the command now defaults to --execute.
     settings = load_settings(
-        live=not dry_run and not validate_only, strict=strict, required=REQUIRED_FOR_REMOTE
+        live=not dry_run and not validate_only, strict=strict, required=REQUIRED_TO_USE
     )
 
     if dag.suffix == ".py":
@@ -113,35 +114,13 @@ def submit(
     script_path.write_text(script, encoding="utf-8")
 
     script_remote = remote_sbatch_path(effective, resolved_name)
-    # scp cannot create the destination directory, and a freshly booted cluster's shared
-    # volume is empty -- without this the very first submit fails with "No such file or
-    # directory" (observed on first live run).
-    make_dir = ssh_argv(
-        key_path=effective.ssh_key_path,
-        user=effective.ssh_user,
-        host=effective.head_node_host,
-        remote_command=f"mkdir -p {effective.remote_dag_dir}",
-    )
-    copy_dag = scp_argv(
-        key_path=effective.ssh_key_path,
-        local=str(dag),
-        user=effective.ssh_user,
-        host=effective.head_node_host,
-        remote=dag_remote,
-    )
-    copy_script = scp_argv(
-        key_path=effective.ssh_key_path,
-        local=str(script_path),
-        user=effective.ssh_user,
-        host=effective.head_node_host,
-        remote=script_remote,
-    )
-    submit_cmd = ssh_argv(
-        key_path=effective.ssh_key_path,
-        user=effective.ssh_user,
-        host=effective.head_node_host,
-        remote_command=f"{effective.slurm_bin}/sbatch {script_remote}",
-    )
+    commands = [
+        # scp does not create directories, and the shared volume of a new cluster is empty.
+        ssh_argv(effective, f"mkdir -p {effective.remote_dag_dir}"),
+        scp_to_argv(effective, dag, dag_remote),
+        scp_to_argv(effective, script_path, script_remote),
+        ssh_argv(effective, f"{effective.slurm_bin}/sbatch {script_remote}"),
+    ]
 
     if dry_run:
         if raw:
@@ -151,28 +130,21 @@ def submit(
         console.render_notice(f"artifact written to {script_path}")
         console.render_artifact(
             "staging and submission (bash)",
-            "\n".join(
-                console.format_command(argv)
-                for argv in (make_dir, copy_dag, copy_script, submit_cmd)
-            ),
+            "\n".join(console.format_command(argv) for argv in commands),
             "bash",
         )
         console.render_placeholder_warning(effective)
         return
 
     require_tools("scp", "ssh")
-    run(make_dir, dry_run=False)
-    run(copy_dag, dry_run=False)
-    run(copy_script, dry_run=False)
-    completed = run(submit_cmd, dry_run=False)
-    if completed is None:  # pragma: no cover - only reachable in dry-run
-        return
-    match = JOB_ID_PATTERN.search(completed.stdout or "")
+    for argv in commands:
+        completed = run(argv)
+    match = JOB_ID_PATTERN.search(completed.stdout)
     if match is None:
         raise ExternalCommandError(
             "sbatch did not report a job ID",
             returncode=completed.returncode,
-            stderr=(completed.stdout or "") + (completed.stderr or ""),
+            stderr=completed.stdout + completed.stderr,
             hint="Check the batch script and the queue name on the head node.",
         )
     console.out().print(match.group(1))
@@ -207,7 +179,7 @@ def _compile_workload(script: Path, settings: Settings, *, raw: bool) -> Path:
     """
     settings.run_dir.mkdir(parents=True, exist_ok=True)
     target = settings.run_dir / f"{script.stem}.json"
-    run([sys.executable, str(script), str(target)], dry_run=False, capture=True)
+    run([sys.executable, str(script), str(target)])
     if not target.is_file():
         raise InvalidConfigError(
             f"workload script wrote no DAG document: {script}",

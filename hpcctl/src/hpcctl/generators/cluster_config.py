@@ -8,9 +8,8 @@ Three structural choices are load-bearing rather than cosmetic:
 
 * ``CustomActions.OnNodeConfigured`` is attached to **both** the head node and every queue. The
   head node compiles nothing, but it must still be able to inspect and run the engine.
-* ``Iam.S3Access`` is emitted in both places whenever a bootstrap URL is present. Omitting it is
-  the single most likely reason a first live ``boot`` fails: node configuration dies at download
-  with a 403.
+* ``Iam.S3Access`` is emitted in both places. Without it, node configuration dies with a 403 when it
+  downloads the script.
 * ``SharedStorage`` at ``HPCCTL_SHARED_DIR`` is not optional. It is what makes ``deploy``'s target
   visible to compute nodes; dropping it produces jobs that work on one node and fail on the rest.
 """
@@ -22,25 +21,31 @@ import yaml
 from hpcctl.config import Settings
 
 
-def _s3_access(bucket: str) -> list[dict[str, Any]]:
-    """Build the ``Iam.S3Access`` block granting read on the bootstrap bucket.
+def _bootstrap_hook(settings: Settings, bootstrap_url: str) -> dict[str, Any]:
+    """Build the settings that let a node fetch and run the bootstrap script.
 
     Args:
-        bucket: Bucket name to grant read access to.
+        settings: Resolved settings supplying the bucket.
+        bootstrap_url: ``s3://`` URL of the script.
 
     Returns:
-        A single-entry S3 access list, read-only.
+        A read-only grant on the bucket and the hook. A new dictionary every time, because YAML
+        would write a shared one as an anchor and an alias.
     """
-    return [{"BucketName": bucket, "EnableWriteAccess": False}]
+    return {
+        "Iam": {
+            "S3Access": [{"BucketName": settings.bootstrap_bucket, "EnableWriteAccess": False}]
+        },
+        "CustomActions": {"OnNodeConfigured": {"Script": bootstrap_url}},
+    }
 
 
-def build_cluster_config(settings: Settings, *, bootstrap_url: str | None) -> dict[str, Any]:
+def build_cluster_config(settings: Settings, *, bootstrap_url: str) -> dict[str, Any]:
     """Build the ParallelCluster configuration as a plain dictionary.
 
     Args:
         settings: Resolved settings supplying every environment-specific value.
-        bootstrap_url: Content-addressed ``s3://`` URL of the bootstrap script, or ``None`` to
-            omit the node-configuration hook and its IAM grant entirely.
+        bootstrap_url: Content-addressed ``s3://`` URL of the bootstrap script.
 
     Returns:
         A ParallelCluster 3.x configuration document, ordered so it reads top-down the way the
@@ -51,6 +56,7 @@ def build_cluster_config(settings: Settings, *, bootstrap_url: str | None) -> di
         "Networking": {"SubnetId": settings.head_subnet_id},
         "Ssh": {"KeyName": settings.key_name},
         "LocalStorage": {"RootVolume": {"Size": settings.shared_volume_gb}},
+        **_bootstrap_hook(settings, bootstrap_url),
     }
     queue: dict[str, Any] = {
         "Name": settings.queue_name,
@@ -63,17 +69,8 @@ def build_cluster_config(settings: Settings, *, bootstrap_url: str | None) -> di
             }
         ],
         "Networking": {"SubnetIds": [settings.compute_subnet_id]},
+        **_bootstrap_hook(settings, bootstrap_url),
     }
-
-    if bootstrap_url is not None:
-        # Both the grant and the hook go on the head node AND the queue; a queue without the
-        # grant fails node configuration with a 403 at download time.
-        access = _s3_access(settings.bootstrap_bucket)
-        hook = {"OnNodeConfigured": {"Script": bootstrap_url}}
-        head_node["Iam"] = {"S3Access": access}
-        head_node["CustomActions"] = hook
-        queue["Iam"] = {"S3Access": _s3_access(settings.bootstrap_bucket)}
-        queue["CustomActions"] = {"OnNodeConfigured": {"Script": bootstrap_url}}
 
     return {
         "Region": settings.region,
@@ -91,7 +88,7 @@ def build_cluster_config(settings: Settings, *, bootstrap_url: str | None) -> di
     }
 
 
-def render_cluster_config(settings: Settings, *, bootstrap_url: str | None) -> str:
+def render_cluster_config(settings: Settings, *, bootstrap_url: str) -> str:
     """Render the ParallelCluster configuration as YAML text.
 
     ``sort_keys=False`` preserves the intentional top-down ordering. ``width=1000`` stops PyYAML
@@ -100,7 +97,7 @@ def render_cluster_config(settings: Settings, *, bootstrap_url: str | None) -> s
 
     Args:
         settings: Resolved settings supplying every environment-specific value.
-        bootstrap_url: Content-addressed ``s3://`` URL of the bootstrap script, or ``None``.
+        bootstrap_url: Content-addressed ``s3://`` URL of the bootstrap script.
 
     Returns:
         The configuration as a YAML document.

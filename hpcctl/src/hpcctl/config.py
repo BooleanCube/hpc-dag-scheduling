@@ -7,8 +7,7 @@ scattered across five commands.
 Missing required variables behave differently by mode, and the asymmetry is deliberate:
 
 * **Dry-run** substitutes ``<<<UNSET:HPCCTL_KEY_NAME>>>``, records it, warns, and continues.
-  Requiring a real subnet ID merely to *print* a config would make the tool unusable until the
-  AWS account exists, and would make CI impossible.
+  Printing a config must work without an AWS account.
 * **Live** fails before the first API call, listing every missing variable at once. A live run
   that discovers a missing variable halfway through has already created billable resources.
 
@@ -27,7 +26,7 @@ from hpcctl.errors import InvalidConfigError, MissingConfigError
 PLACEHOLDER_FORMAT: Final[str] = "<<<UNSET:{name}>>>"
 """Substituted for a required variable that was unset during a dry-run."""
 
-REQUIRED_ALWAYS: Final[frozenset[str]] = frozenset(
+REQUIRED_TO_CREATE: Final[frozenset[str]] = frozenset(
     {
         "AWS_REGION",
         "HPCCTL_KEY_NAME",
@@ -35,19 +34,14 @@ REQUIRED_ALWAYS: Final[frozenset[str]] = frozenset(
         "HPCCTL_BOOTSTRAP_BUCKET",
     }
 )
-"""Variables a live cluster-creating command cannot proceed without."""
+"""Variables needed to create a cluster."""
 
-REQUIRED_FOR_REMOTE: Final[frozenset[str]] = frozenset({"AWS_REGION"})
-"""Required by commands that reach the head node over SSH.
+REQUIRED_TO_USE: Final[frozenset[str]] = frozenset({"AWS_REGION"})
+"""Variables needed to work with an existing cluster.
 
-``HPCCTL_HEAD_NODE_HOST`` is deliberately *not* here: the head node's public IP changes on
-every cluster re-boot, so a required-but-stale value would be worse than a missing one. When
-unset, live commands discover the address from the cluster itself
-(:func:`hpcctl.discovery.resolve_head_node`), which needs only the region.
+``HPCCTL_HEAD_NODE_HOST`` is not one of them. The address changes with every new cluster, so a stale
+value is worse than none, and :func:`hpcctl.discovery.resolve_head_node` can ask for it.
 """
-
-REQUIRED_FOR_CLUSTER: Final[frozenset[str]] = frozenset({"AWS_REGION"})
-"""Required by commands that only query or delete an existing cluster."""
 
 
 def placeholder(name: str) -> str:
@@ -77,9 +71,6 @@ def is_placeholder(value: str) -> bool:
 def dry_run_forced() -> bool:
     """Report whether ``HPCCTL_DRY_RUN`` is set to a non-empty value.
 
-    A global kill switch that a flag cannot override is worth more than flag-precedence purity
-    while the AWS account does not exist.
-
     Returns:
         ``True`` when live execution must be refused regardless of ``--execute``.
     """
@@ -95,46 +86,40 @@ def color_disabled() -> bool:
     return bool(os.environ.get("NO_COLOR", ""))
 
 
+def _in_repository(path: str) -> Path:
+    """Locate a file of this repository by walking up from this module.
+
+    The working directory plays no part, so commands behave the same wherever they are run.
+
+    Args:
+        path: Path relative to the repository root.
+
+    Returns:
+        The absolute path, or ``path`` itself when there is no such file, so that the error that
+        follows names something recognisable.
+    """
+    for parent in Path(__file__).resolve().parents:
+        if (parent / path).is_file():
+            return parent / path
+    return Path(path)
+
+
 def default_schema_path() -> Path:
-    """Locate the repository's DAG schema by walking up from this file.
+    """Return the location of the DAG schema.
 
     Returns:
-        The path to ``shared/dag_schema.json`` if found, otherwise the relative fallback
-        ``shared/dag_schema.json`` so the error names something recognisable.
+        ``shared/dag_schema.json`` in the repository.
     """
-    here = Path(__file__).resolve()
-    for parent in here.parents:
-        candidate = parent / "shared" / "dag_schema.json"
-        if candidate.is_file():
-            return candidate
-    return Path("shared") / "dag_schema.json"
+    return _in_repository("shared/dag_schema.json")
 
 
-def default_engine_source_dir() -> Path:
-    """Locate the engine's CMake source tree by walking up from this file.
-
-    Anchored on the repository rather than the working directory: a cwd-relative default made
-    ``hpcctl deploy`` fail from anywhere but the repo root, with a hint that blamed a missing
-    build when the real problem was where the command was run from.
+def engine_source_dir() -> Path:
+    """Return the engine's CMake source tree.
 
     Returns:
-        ``<repo>/engine`` when the repository root is found, otherwise the relative fallback
-        ``engine`` so the error names something recognisable.
+        ``engine`` in the repository.
     """
-    here = Path(__file__).resolve()
-    for parent in here.parents:
-        if (parent / "engine" / "CMakeLists.txt").is_file():
-            return parent / "engine"
-    return Path("engine")
-
-
-def default_engine_build_dir() -> Path:
-    """Return the default engine build tree, ``<engine source>/build``.
-
-    Returns:
-        The repo-anchored build directory (see :func:`default_engine_source_dir`).
-    """
-    return default_engine_source_dir() / "build"
+    return _in_repository("engine/CMakeLists.txt").parent
 
 
 @dataclass(frozen=True)
@@ -172,7 +157,7 @@ class Settings:
         time_limit: Default Slurm wall-clock limit.
         slurm_bin: Directory holding sbatch/squeue on the head node. Needed because the
             non-interactive shells ``ssh <host> <command>`` spawns never source the profile
-            that puts Slurm on PATH (observed live: ``bash: sbatch: command not found``).
+            that puts Slurm on PATH.
         schema_path: Path to the DAG serialization contract.
         run_dir: Directory generated artifacts are written to.
         missing: Names of required variables that were unset and replaced with placeholders.
@@ -257,7 +242,7 @@ def load_settings(
     *,
     live: bool,
     strict: bool = False,
-    required: frozenset[str] = REQUIRED_ALWAYS,
+    required: frozenset[str] = REQUIRED_TO_CREATE,
 ) -> Settings:
     """Resolve configuration from the environment.
 
@@ -267,7 +252,7 @@ def load_settings(
         strict: Treat missing required variables as fatal even when ``live`` is false.
             Intended for CI that wants to verify a fully-specified config.
         required: Variable names this command cannot run live without. Defaults to the
-            cluster-creation set; commands needing SSH add :data:`REQUIRED_FOR_REMOTE`.
+            cluster-creation set.
 
     Returns:
         Fully resolved settings. In dry-run, missing required values are the string
@@ -279,7 +264,7 @@ def load_settings(
     """
     missing: list[str] = []
 
-    def optional(name: str, fallbacks: tuple[str, ...] = ()) -> str:
+    def required_or_placeholder(name: str, fallbacks: tuple[str, ...] = ()) -> str:
         """Read a variable that has no default, recording it when unset.
 
         Args:
@@ -296,11 +281,11 @@ def load_settings(
         missing.append(name)
         return placeholder(name)
 
-    region = optional("AWS_REGION", ("AWS_DEFAULT_REGION",))
-    key_name = optional("HPCCTL_KEY_NAME")
-    head_subnet_id = optional("HPCCTL_HEAD_SUBNET_ID")
-    bootstrap_bucket = optional("HPCCTL_BOOTSTRAP_BUCKET")
-    head_node_host = optional("HPCCTL_HEAD_NODE_HOST")
+    region = required_or_placeholder("AWS_REGION", ("AWS_DEFAULT_REGION",))
+    key_name = required_or_placeholder("HPCCTL_KEY_NAME")
+    head_subnet_id = required_or_placeholder("HPCCTL_HEAD_SUBNET_ID")
+    bootstrap_bucket = required_or_placeholder("HPCCTL_BOOTSTRAP_BUCKET")
+    head_node_host = required_or_placeholder("HPCCTL_HEAD_NODE_HOST")
 
     # Inherits the head subnet, including its placeholder, so a single-subnet VPC needs one
     # variable rather than two.
@@ -311,13 +296,7 @@ def load_settings(
     remote_dag_dir = _env("HPCCTL_REMOTE_DAG_DIR", f"{shared_dir}/dags")
     engine_binary = _env("HPCCTL_ENGINE_BINARY", f"{remote_engine_dir}/bin/engine")
 
-    schema_override = os.environ.get("HPCCTL_SCHEMA_PATH", "").strip()
-    schema_path = Path(schema_override) if schema_override else default_schema_path()
-
-    build_override = os.environ.get("HPCCTL_ENGINE_BUILD_DIR", "").strip()
-    engine_build_dir = Path(build_override) if build_override else default_engine_build_dir()
-
-    bootstrap_prefix = _env("HPCCTL_BOOTSTRAP_PREFIX", "hpcctl/bootstrap")
+    nodes = _env_int("HPCCTL_NODES", 1)
 
     blocking = sorted(name for name in missing if name in required)
     if blocking and (live or strict):
@@ -334,7 +313,7 @@ def load_settings(
     return Settings(
         cluster_name=_env("HPCCTL_CLUSTER_NAME", "hpc-dag-baseline"),
         region=region,
-        os_image=_env("HPCCTL_OS", "ubuntu2204"),
+        os_image=_env("HPCCTL_OS", "ubuntu2404"),
         key_name=key_name,
         head_subnet_id=head_subnet_id,
         compute_subnet_id=compute_subnet_id,
@@ -346,19 +325,19 @@ def load_settings(
         shared_dir=shared_dir,
         shared_volume_gb=_env_int("HPCCTL_SHARED_VOLUME_GB", 50),
         bootstrap_bucket=bootstrap_bucket,
-        bootstrap_prefix=bootstrap_prefix,
+        bootstrap_prefix=_env("HPCCTL_BOOTSTRAP_PREFIX", "hpcctl/bootstrap"),
         head_node_host=head_node_host,
         ssh_user=_env("HPCCTL_SSH_USER", "ubuntu"),
         ssh_key_path=str(Path(_env("HPCCTL_SSH_KEY_PATH", "~/.ssh/id_rsa")).expanduser()),
-        engine_build_dir=engine_build_dir,
+        engine_build_dir=Path(_env("HPCCTL_ENGINE_BUILD_DIR", str(engine_source_dir() / "build"))),
         remote_engine_dir=remote_engine_dir,
         remote_dag_dir=remote_dag_dir,
         engine_binary=engine_binary,
-        ntasks=_env_int("HPCCTL_NODES", 1) + 1,
-        nodes=_env_int("HPCCTL_NODES", 1),
+        ntasks=nodes + 1,
+        nodes=nodes,
         time_limit=_env("HPCCTL_TIME_LIMIT", "00:30:00"),
         slurm_bin=_env("HPCCTL_SLURM_BIN", "/opt/slurm/bin"),
-        schema_path=schema_path,
+        schema_path=Path(_env("HPCCTL_SCHEMA_PATH", str(default_schema_path()))),
         run_dir=Path(_env("HPCCTL_RUN_DIR", "./.hpcctl-run")),
         missing=tuple(missing),
     )
