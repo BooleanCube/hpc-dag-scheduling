@@ -48,7 +48,7 @@ CATALOGUE: dict[str, tuple[Callable[[Inputs], Any], int]] = {
     "sign": (lambda i: fe.sign(i.x), 6),
     "maximum": (lambda i: fe.maximum(i.x, i.y), 7),
     "minimum": (lambda i: fe.minimum(i.x, i.y), 8),
-    "clip": (lambda i: fe.clip(i.x, 0.2, 0.8), 21),
+    "clip": (lambda i: fe.clip(i.x, 0.2, 0.8), 36),
     "greater": (lambda i: fe.greater(i.x, i.y), 11),
     "where": (lambda i: fe.where(i.condition, i.x, i.y), 4),
     "floor": (lambda i: fe.floor(i.x), 3),
@@ -60,10 +60,10 @@ CATALOGUE: dict[str, tuple[Callable[[Inputs], Any], int]] = {
     "cos": (lambda i: fe.cos(i.x), 45),
     "sinh": (lambda i: fe.sinh(i.x), 47),
     "cosh": (lambda i: fe.cosh(i.x), 46),
-    "sigmoid": (lambda i: fe.sigmoid(i.x), 69),
-    "tanh": (lambda i: fe.tanh(i.x), 74),
-    "normal_pdf": (lambda i: fe.normal_pdf(i.x), 65),
-    "normal_cdf": (lambda i: fe.normal_cdf(i.x), 108),
+    "sigmoid": (lambda i: fe.sigmoid(i.x), 84),
+    "tanh": (lambda i: fe.tanh(i.x), 89),
+    "normal_pdf": (lambda i: fe.normal_pdf(i.x), 80),
+    "normal_cdf": (lambda i: fe.normal_cdf(i.x), 123),
     "powmod": (lambda i: fe.powmod(i.x, 12, 97), 9),
     # Reductions
     "sum_tree": (lambda i: fe.sum_tree([i.x, i.y, i.returns]), 2),
@@ -118,7 +118,7 @@ CATALOGUE: dict[str, tuple[Callable[[Inputs], Any], int]] = {
     "fourier": (lambda i: fe.fourier(i.x), 5 * DOUBLINGS + 100),
     # Panels
     "zscore": (lambda i: fe.zscore(i.x), 18),
-    "winsorize": (lambda i: fe.winsorize(i.x, 0.1), 30),
+    "winsorize": (lambda i: fe.winsorize(i.x, 0.1), 47),
     "neutralize": (lambda i: fe.neutralize(i.x, i.column), 24),
     "dollar_neutral_weights": (lambda i: fe.dollar_neutral_weights(i.x), 17),
     "corr": (lambda i: fe.corr(i.x, i.y), 36),
@@ -136,14 +136,14 @@ CATALOGUE: dict[str, tuple[Callable[[Inputs], Any], int]] = {
     "value_at_risk": (lambda i: fe.value_at_risk(i.vector, 0.9), 7),
     "expected_shortfall": (lambda i: fe.expected_shortfall(i.vector, 0.9), 5),
     # Pricing
-    "black_scholes": (lambda i: fe.black_scholes(i.x, i.y, i.x, rate=0.1, maturity=1), 267),
+    "black_scholes": (lambda i: fe.black_scholes(i.x, i.y, i.x, rate=0.1, maturity=1), 297),
     "black_scholes_delta": (
         lambda i: fe.black_scholes_delta(i.x, i.y, i.x, rate=0.1, maturity=1),
-        151,
+        166,
     ),
     "black_scholes_vega": (
         lambda i: fe.black_scholes_vega(i.x, i.y, i.x, rate=0.1, maturity=1),
-        110,
+        125,
     ),
     "simulate_prices": (
         lambda i: fe.simulate_prices(
@@ -211,7 +211,7 @@ def test_float32_stays_float32(name: str) -> None:
         (lambda i: fe.norm(i.vector), 4),
         (lambda i: fe.regress(i.x, i.y, weights=i.returns[:, :1]), 13),
         (lambda i: fe.maclaurin("exp", i.x, 9), 25),
-        (lambda i: fe.black_scholes(i.x, i.y, i.x, rate=0.1, maturity=1, kind="put"), 269),
+        (lambda i: fe.black_scholes(i.x, i.y, i.x, rate=0.1, maturity=1, kind="put"), 299),
     ],
 )
 def test_node_counts_that_depend_on_the_arguments(

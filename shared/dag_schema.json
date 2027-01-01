@@ -438,7 +438,7 @@
           }
         },
         {
-          "description": "pct_rank: exactly one operand. Each element is replaced by its 0-based position in a STABLE ascending sort of its line along `axis`, divided by (length - 1), so values lie in [0, 1]. Ties keep index order: the earlier index gets the smaller position. The axis length is at least 2. Named pct_rank because `rank` already means both tensor rank and MPI rank.",
+          "description": "pct_rank: exactly one operand. Each element is replaced by its 0-based position in an ascending sort of its line along `axis`, divided by (length - 1), so values lie in [0, 1]. Equal elements share the average of their positions: [1, 5, 5] gives [0, 0.75, 0.75]. The axis length is at least 2. Named pct_rank because `rank` already means both tensor rank and MPI rank.",
           "if": {
             "properties": { "op": { "const": "pct_rank" } },
             "required": ["op"]

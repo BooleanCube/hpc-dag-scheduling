@@ -31,6 +31,14 @@ def generate(node: Document) -> Array:
             return np.asarray(rng.standard_normal(size=shape))
 
 
+def average_ranks(line: Array) -> Array:
+    """Rank the values of a vector from 0. Equal values share the average of their ranks."""
+    ordered = np.sort(line)
+    first = np.searchsorted(ordered, line, side="left")
+    last = np.searchsorted(ordered, line, side="right") - 1
+    return np.asarray((first + last) / 2)
+
+
 def compute(node: Document, inputs: list[Array]) -> Any:
     """Compute one node from the values of its inputs."""
     a, axis = inputs[0], node.get("axis", 0)
@@ -65,8 +73,7 @@ def compute(node: Document, inputs: list[Array]) -> Any:
         case "sort":
             return np.sort(a, axis=axis)
         case "pct_rank":
-            order = np.argsort(a, axis=axis, kind="stable")
-            return np.argsort(order, axis=axis, kind="stable") / (a.shape[axis] - 1)
+            return np.apply_along_axis(average_ranks, axis, a) / (a.shape[axis] - 1)
         case unknown:
             raise AssertionError(f"unknown operation {unknown!r}")
 

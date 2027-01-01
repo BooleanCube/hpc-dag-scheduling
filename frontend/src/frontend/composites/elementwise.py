@@ -7,7 +7,7 @@ The accuracies stated here are for ``float64``. ``float32`` carries about 7 digi
 import math
 from typing import Final, Literal
 
-from frontend.composites.constants import ones
+from frontend.composites.constants import constant, ones
 from frontend.composites.reductions import sum_tree
 from frontend.node import Node, composite, is_integer, is_number, repeated_squaring
 from frontend.primitives import require_nodes, sqrt
@@ -88,26 +88,45 @@ def minimum(a: Node, b: Node | float) -> Node:
     return (a + b - absolute(a - b)) / 2
 
 
-@composite
-def clip(x: Node, low: float, high: float) -> Node:
-    """Limit every element to ``[low, high]``. 21 nodes.
+def limited(x: Node, low: Node, high: Node) -> Node:
+    """Replace elements outside ``[low, high]`` by the limit they cross. 32 nodes.
+
+    Each element is multiplied by 1 or 0 and never mixed with a limit, unlike in
+    ``minimum(maximum(x, low), high)``. So the result is exact, however far outside an element is.
 
     Args:
         x: Operand.
+        low: Lower limits, of the same shape and nowhere above ``high``.
+        high: Upper limits, of the same shape.
+
+    Returns:
+        The limited tensor.
+    """
+    below, above = greater(low, x), greater(x, high)
+    return x * (1 - (below + above)) + low * below + high * above
+
+
+@composite
+def clip(x: Node, low: float, high: float) -> Node:
+    """Limit every element to ``[low, high]``. 36 nodes.
+
+    Args:
+        x: Operand, with the limits of :func:`absolute`.
         low: Smallest value allowed.
         high: Largest value allowed.
 
     Returns:
-        The limited tensor, as accurate as :func:`maximum`. So a limit can be exceeded by a rounding
-        error: add a small number before taking ``sqrt(1 - c * c)``. Elements above about 1e15 in
-        size (1e6 for ``float32``) give wrong results.
+        The limited tensor. Elements inside the limits are unchanged, and the others become exactly
+        ``low`` or ``high``, rounded to the dtype.
 
     Raises:
         ValueError: If ``low`` is not below ``high``.
     """
+    require_nodes("clip", x)
     if not low < high:
         raise ValueError(f"clip: low must be below high, got {low!r} and {high!r}")
-    return minimum(maximum(x, low), high)
+    lower, upper = (constant(limit, x.shape, dtype=x.dtype) for limit in (low, high))
+    return limited(x, lower, upper)
 
 
 @composite
@@ -342,11 +361,11 @@ def cosh(x: Node) -> Node:
 
 @composite
 def sigmoid(x: Node) -> Node:
-    """Map to ``(0, 1)`` with the logistic function. 69 nodes.
+    """Map to ``(0, 1)`` with the logistic function. 84 nodes.
 
     Args:
-        x: Operand, up to about 1e15 in size (1e6 for ``float32``). It is limited to 40 first,
-            where the result is 1 to 17 digits.
+        x: Operand, with the limits of :func:`absolute`. It is limited to 40 first, where the
+            result is 1 to 17 digits.
 
     Returns:
         ``1 / (1 + exp(-x))``.
@@ -356,7 +375,7 @@ def sigmoid(x: Node) -> Node:
 
 @composite
 def tanh(x: Node) -> Node:
-    """Map to ``(-1, 1)`` with the hyperbolic tangent. 74 nodes.
+    """Map to ``(-1, 1)`` with the hyperbolic tangent. 89 nodes.
 
     Args:
         x: Operand, with the limits of :func:`sigmoid`.
@@ -369,11 +388,11 @@ def tanh(x: Node) -> Node:
 
 @composite
 def normal_pdf(x: Node) -> Node:
-    """Evaluate the standard normal density. 65 nodes.
+    """Evaluate the standard normal density. 80 nodes.
 
     Args:
-        x: Operand, up to about 1e15 in size (1e6 for ``float32``). It is limited to 10 first,
-            where the density is about 1e-22.
+        x: Operand, with the limits of :func:`absolute`. It is limited to 10 first, where the
+            density is about 1e-22.
 
     Returns:
         ``exp(-x**2 / 2) / sqrt(2 * pi)``.
@@ -384,7 +403,7 @@ def normal_pdf(x: Node) -> Node:
 
 @composite
 def normal_cdf(x: Node) -> Node:
-    """Evaluate the standard normal distribution function. 108 nodes.
+    """Evaluate the standard normal distribution function. 123 nodes.
 
     Uses formula 26.2.17 of Abramowitz and Stegun, *Handbook of Mathematical Functions*.
 

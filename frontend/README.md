@@ -134,7 +134,7 @@ One node each. These, `init` and the operators are all that the engine has to im
 | `concat([a, b, ...], axis=0)` | Tensors joined together |
 | `slice_axis(x, start, stop, axis=0)` | The same as `x[start:stop]`, for any axis |
 | `sort(x, axis=0)` | Ascending order |
-| `pct_rank(x, axis=1)` | Ranks scaled to [0, 1] |
+| `pct_rank(x, axis=1)` | Ranks scaled to [0, 1]; equal values share their average rank |
 
 ### Elementwise
 
@@ -142,16 +142,16 @@ One node each. These, `init` and the operators are all that the engine has to im
 | --- | --- | --- |
 | `absolute(x)`, `sign(x)` | Absolute value; −1, 0 or 1 | 2, 6 |
 | `maximum(a, b)`, `minimum(a, b)` | Larger or smaller; `b` may be a number | 7, 8 (+3) |
-| `clip(x, low, high)` | Limit to a range, to within rounding | 21 |
+| `clip(x, low, high)` | Limit to a range, exactly | 36 |
 | `greater(a, b)` | 1 where `a > b`, else 0; `b` may be a number | 11 (+1) |
 | `where(condition, a, b)` | Choose by a condition of zeros and ones | 4 |
 | `floor(x)` | Round down | 3 |
 | `exp(x)`, `log(x)` | Exponential, natural logarithm | 41, 33 |
 | `power(x, p)` | Any real power of positive numbers | 75 |
 | `sin(x)`, `cos(x)` | Any angle; the error grows with it, to about 1e-7 at 1e9 | 45, 45 |
-| `sinh(x)`, `cosh(x)`, `tanh(x)` | Hyperbolic functions | 47, 46, 74 |
-| `sigmoid(x)` | Logistic function | 69 |
-| `normal_pdf(x)`, `normal_cdf(x)` | Standard normal density and distribution | 65, 108 |
+| `sinh(x)`, `cosh(x)`, `tanh(x)` | Hyperbolic functions | 47, 46, 89 |
+| `sigmoid(x)` | Logistic function | 84 |
+| `normal_pdf(x)`, `normal_cdf(x)` | Standard normal density and distribution | 80, 123 |
 | `powmod(x, n, m)` | Exact integer power modulo `m` | at most 4·log₂ n + 1 |
 | `maclaurin("sin", x, terms)` | Raw power series, accurate only near 0 | 3·terms − 1, or − 2 for `exp` (from 2 terms) |
 
@@ -210,11 +210,11 @@ A panel has one row per date and one column per asset.
 | Function | Result | Nodes |
 | --- | --- | --- |
 | `zscore(panel)` | Mean 0 and deviation 1 on every date | 18 |
-| `winsorize(panel, tail)` | Extremes pulled in to a quantile | 30 |
+| `winsorize(panel, tail)` | Extremes pulled in to a quantile | 47 |
 | `neutralize(panel, exposures)` | What the exposures do not explain | 24 |
 | `dollar_neutral_weights(signal)` | Positions that sum to 0 | 17 |
 | `corr(x, y, axis=0)` | Correlation of matching columns, or rows | 36 |
-| `information_coefficient(signal, returns)` | Rank correlation on every date. Ties count in column order | 38 |
+| `information_coefficient(signal, returns)` | Spearman rank correlation on every date | 38 |
 
 ### Portfolios and risk
 
@@ -234,8 +234,8 @@ A panel has one row per date and one column per asset.
 
 | Function | Result | Nodes |
 | --- | --- | --- |
-| `black_scholes(spot, strike, volatility, ...)` | European option prices | 267 (269 for puts) |
-| `black_scholes_delta(...)`, `black_scholes_vega(...)` | Sensitivities | 151, 110 |
+| `black_scholes(spot, strike, volatility, ...)` | European option prices | 297 (299 for puts) |
+| `black_scholes_delta(...)`, `black_scholes_vega(...)` | Sensitivities | 166, 125 |
 | `simulate_prices(...)` | Geometric Brownian motion | 5·⌈log₂ steps⌉ + 47 |
 | `correlated_normals(cov, rows, seed=...)` | Random rows with a given covariance | 4 |
 
@@ -367,8 +367,8 @@ negative number, and a matrix that is not positive-definite.
   toward 0 without an error. Raise `epsilon` for data that spreads over thousands, and for `float32`.
 - **`float32` has about 7 digits**, and `exp`, `log` and what is built on them lose one or two. For
   `float32` prices, `pct_change` is far more accurate than `log_returns`.
-- **`clip`, `sigmoid`, `tanh` and the normal functions need inputs below about 1e15** in size (1e6 for
-  `float32`). `clip` can also miss a limit by a rounding error, so guard a `sqrt` that follows it.
+- **Inputs must stay below about 1e150** in size (1e18 for `float32`) for `absolute` and everything
+  that compares values, such as `clip`, `greater` and `sigmoid`, because they square their input.
 - **`x ** 0` is a constant**, so `x` disappears from the graph.
 - **`exp` loses accuracy** beyond about ±30: its relative error is 3e-7 at ±64 and 1e-4 at ±100, and
   soon after that the result is useless.

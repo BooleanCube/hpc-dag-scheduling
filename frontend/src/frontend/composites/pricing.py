@@ -41,7 +41,7 @@ def black_scholes(
     maturity: float,
     kind: Literal["call", "put"] = "call",
 ) -> Node:
-    """Price European options with the Black-Scholes formula. 267 nodes, or 269 for puts.
+    """Price European options with the Black-Scholes formula. 297 nodes, or 299 for puts.
 
     Args:
         spot: Current prices, positive.
@@ -72,7 +72,7 @@ def black_scholes(
 def black_scholes_delta(
     spot: Node, strike: Node, volatility: Node, *, rate: float, maturity: float
 ) -> Node:
-    """Compute how much a call's price moves per unit of spot price. 151 nodes.
+    """Compute how much a call's price moves per unit of spot price. 166 nodes.
 
     A put's delta is this minus 1.
 
@@ -97,7 +97,7 @@ def black_scholes_delta(
 def black_scholes_vega(
     spot: Node, strike: Node, volatility: Node, *, rate: float, maturity: float
 ) -> Node:
-    """Compute how much an option's price moves per unit of volatility. 110 nodes.
+    """Compute how much an option's price moves per unit of volatility. 125 nodes.
 
     Args:
         spot: Current prices, positive.

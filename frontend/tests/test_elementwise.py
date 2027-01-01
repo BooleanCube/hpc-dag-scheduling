@@ -10,6 +10,7 @@ from numpy_engine import added, run
 
 import frontend as fe
 from frontend import Node, ShapeMismatchError, init
+from frontend.dtypes import DType
 
 GRID = np.concatenate([np.linspace(-9.9, 9.9, 200), [0.0, -0.0, 1.0, -1.0, 1e-9, -1e-9]])
 x = init(len(GRID), seed=1, name="x")
@@ -28,7 +29,7 @@ def test_comparisons() -> None:
     close(fe.minimum(x, y), np.minimum(GRID, OTHER), atol=1e-14)
     close(fe.maximum(x, 0.5), np.maximum(GRID, 0.5), atol=1e-14)
     close(fe.minimum(x, 0.5), np.minimum(GRID, 0.5), atol=1e-14)
-    close(fe.clip(x, -2, 3), np.clip(GRID, -2, 3), atol=1e-14)
+    close(fe.clip(x, -2, 3), np.clip(GRID, -2, 3))
     close(fe.greater(x, y), GRID > OTHER)
     close(fe.greater(x, 0), GRID > 0)
     close(fe.greater(x, x), 0)
@@ -71,6 +72,23 @@ def test_functions_that_level_off_accept_any_size() -> None:
         close(fe.normal_pdf(x), pdf, atol=1e-14, at=values)
         with np.errstate(over="ignore"):
             close(fe.sigmoid(x), 1 / (1 + np.exp(-values)), atol=1e-13, at=values)
+
+
+@pytest.mark.parametrize(("dtype", "largest"), [("float64", 1e150), ("float32", 1e18)])
+def test_limits_are_exact_however_large_the_input(dtype: DType, largest: float) -> None:
+    sizes = np.logspace(1, math.log10(largest), 9)
+    values = np.concatenate([-sizes, [-1.0, -0.3, 0.0, 0.3, 1.0], sizes]).astype(dtype)
+    node = init(len(values), seed=1, name="n", dtype=dtype)
+    low, high = np.asarray([-0.7, 0.9], dtype=dtype)
+    assert np.array_equal(run(fe.clip(node, -0.7, 0.9), n=values), np.clip(values, low, high))
+    far = np.sign(values[abs(values) > 100])
+    for function, expected in (
+        (fe.tanh, far),
+        (fe.sigmoid, far > 0),
+        (fe.normal_cdf, far > 0),
+        (fe.normal_pdf, 0 * far),
+    ):
+        assert np.allclose(run(function(node), n=values)[abs(values) > 100], expected, atol=3e-5)
 
 
 def test_float32_keeps_about_five_digits() -> None:

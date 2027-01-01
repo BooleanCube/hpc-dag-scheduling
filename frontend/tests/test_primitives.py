@@ -121,9 +121,9 @@ def test_mod_is_never_negative() -> None:
     assert np.array_equal(run(mod(source((4,)), 5), x=values), [3, 4.5, 0, 2])
 
 
-def test_pct_rank_scales_ranks_and_keeps_ties_in_order() -> None:
+def test_pct_rank_scales_ranks_and_averages_ties() -> None:
     ranks = run(pct_rank(source((2, 3))), x=np.array([[30.0, 10, 20], [5, 5, 1]]))
-    assert np.array_equal(ranks, [[1, 0, 0.5], [0.5, 1, 0]])
+    assert np.array_equal(ranks, [[1, 0, 0.5], [0.75, 0.75, 0]])
 
 
 def test_solve_reads_only_the_lower_triangle() -> None:

@@ -29,10 +29,9 @@ the contract below, the build layout, and every `hpcctl` default stay valid.
 ## What the engine must NOT do
 
 Logical DAG validation. Shapes, ranks, acyclicity, and initialisation are fully checked by
-`/frontend` at build time. `hpcctl submit` then checks the document itself: that it follows the
-schema, and that every reference leads to an earlier node. It cannot tell whether the shapes of a
-hand-written file fit together. A DAG built with `/frontend` never has a logic error, by project
-contract. The engine owns only **runtime physics**:
+`/frontend` at build time. `hpcctl submit` accepts only workload scripts and passes on what
+`/frontend` wrote, so no unchecked DAG reaches the cluster. A DAG built with `/frontend` never has a
+logic error, by project contract. The engine owns only **runtime physics**:
 
 - out of memory, MPI deadlocks and communication failures,
 - schema *parsing* failures (malformed or version-mismatched JSON),
@@ -58,7 +57,7 @@ is never negative. The others need more care:
 | `slice` | `[a]`, `axis`, `start`, `stop` | Indices `start` to `stop - 1` along `axis`; every other axis whole |
 | `concat` | two or more, `axis` | Join along `axis` in `inputs` order. The same node may appear twice |
 | `sort` | `[a]`, `axis` | Ascending, each line along `axis` independently |
-| `pct_rank` | `[a]`, `axis` | 0-based position in a **stable** ascending sort along `axis`, divided by `length - 1`. Ties keep index order, so the earlier index gets the smaller value. Results lie in `[0, 1]` |
+| `pct_rank` | `[a]`, `axis` | 0-based position in an ascending sort along `axis`, divided by `length - 1`. **Equal elements share the average of their positions**: `[1, 5, 5]` gives `[0, 0.75, 0.75]`. Results lie in `[0, 1]` |
 
 Arrays are described in row-major index order, as in NumPy; LAPACK and BLAS default to
 column-major.
@@ -93,7 +92,8 @@ mismatch between compile time and launch time — keep some equivalent marker.
 ```bash
 bash ../hpcctl/src/hpcctl/bootstrap/install_engine_deps.sh   # same script cluster nodes run
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
-mpirun -np 4 ./build/bin/engine --dag ../hpcctl/examples/bench-matmul-001.example.json
+uv run python ../workloads/tiny_allops_001.py > /tmp/tiny.json
+mpirun -np 4 ./build/bin/engine --dag /tmp/tiny.json
 # expect: ENGINE_OK ranks=4 ...
 ```
 

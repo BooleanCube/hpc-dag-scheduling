@@ -576,8 +576,8 @@ def sort(x: Node, axis: int = 0) -> Node:
 def pct_rank(x: Node, axis: int = 1) -> Node:
     """Replace every element by its rank along one axis, scaled to ``[0, 1]``.
 
-    The smallest element gets 0 and the largest gets 1. Equal elements get different ranks, in the
-    order they appear.
+    The smallest element gets 0 and the largest gets 1. Equal elements share the average of their
+    ranks, so ``[1, 5, 5]`` becomes ``[0, 0.75, 0.75]``.
 
     Args:
         x: Operand.

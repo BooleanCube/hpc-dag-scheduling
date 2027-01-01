@@ -6,7 +6,7 @@ A panel is a matrix of dates by assets, so these work along axis 1.
 
 from typing import Final
 
-from frontend.composites.elementwise import absolute, maximum, minimum
+from frontend.composites.elementwise import absolute, limited
 from frontend.composites.linalg import regress
 from frontend.composites.reductions import center, expand, mean, quantile, total
 from frontend.composites.timeseries import EPSILON, guarded
@@ -43,15 +43,14 @@ def zscore(panel: Node, *, axis: int = 1, epsilon: float = EPSILON) -> Node:
 
 @composite
 def winsorize(panel: Node, tail: float) -> Node:
-    """Pull extreme values on each date in to a quantile. 30 nodes.
+    """Pull extreme values on each date in to a quantile. 47 nodes.
 
     Args:
         panel: Matrix.
         tail: Share of assets affected at each end, such as 0.01.
 
     Returns:
-        A matrix of the same shape. The limits are accurate to the rounding error of the value they
-        replace, as for :func:`~frontend.composites.elementwise.maximum`.
+        A matrix of the same shape. Values inside the limits are unchanged.
 
     Raises:
         ValueError: If ``tail`` is not between 0 and 0.5.
@@ -62,7 +61,7 @@ def winsorize(panel: Node, tail: float) -> Node:
     ordered = sort(panel, axis=1)
     low = expand(quantile(ordered, tail, 1, is_sorted=True), panel.shape[1], axis=1)
     high = expand(quantile(ordered, 1 - tail, 1, is_sorted=True), panel.shape[1], axis=1)
-    return minimum(maximum(panel, low), high)
+    return limited(panel, low, high)
 
 
 @composite
@@ -145,8 +144,8 @@ def corr(x: Node, y: Node, *, axis: int = 0, epsilon: float = EPSILON) -> Node:
 def information_coefficient(signal: Node, forward_returns: Node) -> Node:
     """Measure on each date how well a signal ranked the returns that followed. 38 nodes.
 
-    Equal signals are ranked in the order of the columns, so a signal with many equal values gets a
-    correlation that depends on that order.
+    This is Spearman's rank correlation. Equal values share their average rank, so the order of the
+    columns does not matter.
 
     Args:
         signal: Matrix of shape ``(dates, assets)``.

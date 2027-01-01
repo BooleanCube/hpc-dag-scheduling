@@ -41,6 +41,13 @@ def test_winsorize() -> None:
             fe.winsorize(s, tail)
 
 
+def test_winsorize_copes_with_a_wild_outlier() -> None:
+    wild = S.copy()
+    wild[:, 0] = 1e20
+    low, high = (np.quantile(wild, q, axis=1, keepdims=True) for q in (0.1, 0.9))
+    assert np.allclose(run(fe.winsorize(s, 0.1), s=wild), np.clip(wild, low, high))
+
+
 def test_neutralize_leaves_nothing_to_explain() -> None:
     got = run(fe.neutralize(s, e), s=S, e=E)
     assert np.allclose(got @ E, 0, atol=1e-7)
@@ -64,6 +71,14 @@ def test_corr_and_information_coefficient() -> None:
     assert np.allclose(got[:, 0], expected)
     with pytest.raises(ShapeMismatchError):
         fe.corr(s, f.T)
+
+
+def test_information_coefficient_ignores_the_order_of_tied_assets() -> None:
+    buckets = np.round(S)  # a signal with many equal values
+    order = RNG.permutation(30)
+    ic = fe.information_coefficient(s, f)
+    assert np.allclose(run(ic, s=buckets, f=F), run(ic, s=buckets[:, order], f=F[:, order]))
+    assert np.allclose(run(ic, s=np.ones_like(S), f=F), 0)
 
 
 # ------------------------------------------------------------------------------------------------

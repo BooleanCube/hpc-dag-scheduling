@@ -1,14 +1,20 @@
 """Tests that the schema accepts what this package writes, and refuses anything else."""
 
 import copy
+import json
+import math
+import random
 from collections.abc import Callable
 from typing import Any, get_args
 
+import numpy as np
 import pytest
 from jsonschema import Draft202012Validator
+from numpy_engine import evaluate
 
 from frontend import (
     SCHEMA_VERSION,
+    DagBuildError,
     Graph,
     Node,
     cholesky,
@@ -205,3 +211,57 @@ def test_every_part_is_required(part: str, assert_conforms: Conforms) -> None:
     del document[part]
     with pytest.raises(AssertionError):
         assert_conforms(document)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_whatever_can_be_built_is_valid(seed: int, assert_conforms: Conforms) -> None:
+    """Nothing checks a DAG after this package, so anything it accepts must be right.
+
+    Combines operations at random. Those the package refuses are skipped; the rest must give a
+    document that follows the schema, refers only to earlier nodes, and runs with the promised
+    shapes, which ``evaluate`` asserts.
+    """
+    rng = random.Random(seed)
+    shapes: list[tuple[int, ...]] = [(), (3,), (4,), (3, 3), (3, 4), (4, 3), (4, 4), (2, 3, 4)]
+    nodes = [init(shape, seed=index, dtype="float64") for index, shape in enumerate(shapes)]
+    steps: list[Callable[[Node, Node], Node]] = [
+        lambda a, b: a + b,
+        lambda a, b: a * b,
+        lambda a, b: a / b,
+        lambda a, b: a @ b,
+        lambda a, _: a * rng.choice([-1.5, 0, 1e300, math.inf, math.nan]),
+        lambda a, _: a % rng.choice([2, 0, -1]),
+        lambda a, _: a.T,
+        lambda a, _: sqrt(a * a),
+        lambda a, _: a[rng.randint(-5, 5) : rng.randint(-5, 5)],
+        lambda a, b: concat([a, b], axis=rng.randint(-1, 2)),
+        lambda a, _: sort(a, axis=rng.randint(-1, 2)),
+        lambda a, _: pct_rank(a, axis=rng.randint(-1, 2)),
+        lambda a, _: cholesky(gram(a) + eye(a.shape[-1])),
+        lambda a, b: solve_triangular(a, b, transpose=rng.random() < 0.5),
+        lambda a, b: cross_product(a, b),
+    ]
+    refused = 0
+    for _ in range(150):
+        try:
+            nodes.append(rng.choice(steps)(rng.choice(nodes), rng.choice(nodes)))
+        except (DagBuildError, ValueError, TypeError, ZeroDivisionError, IndexError):
+            refused += 1
+    assert 0 < refused < 150
+    document = Graph(nodes, dag_id="random").serialize()
+    assert_conforms(json.loads(json.dumps(document, allow_nan=False)))
+    seen: set[str] = set()
+    for node in document["nodes"]:
+        assert seen.issuperset(node.get("inputs", []))
+        assert node["id"] not in seen
+        seen.add(node["id"])
+    assert seen.issuperset(document["outputs"])
+    runnable = [n for n in nodes if _runs_on_any_data(n)]
+    with np.errstate(all="ignore"):
+        evaluate(Graph(runnable, dag_id="random").serialize())
+
+
+def _runs_on_any_data(node: Node) -> bool:
+    """Return whether no factorization or solve, which depend on the data, is behind a node."""
+    behind = Graph([node], dag_id="d").nodes()
+    return not any(other.op in ("cholesky", "solve_triangular") for other in behind)
