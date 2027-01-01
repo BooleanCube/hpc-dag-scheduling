@@ -32,6 +32,9 @@ def sbatch_directives(settings: Settings, *, job_name: str) -> list[str]:
         f"--partition={settings.queue_name}",
         f"--nodes={settings.nodes}",
         f"--ntasks={settings.ntasks}",
+        # Without this, jobs that overlap share machines. That distorts their timings, and can put
+        # the scheduler rank beside a worker other than rank 0.
+        "--exclusive",
         f"--time={settings.time_limit}",
         f"--output={log_stem}-%j.out",
         f"--error={log_stem}-%j.err",

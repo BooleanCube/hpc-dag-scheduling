@@ -39,6 +39,7 @@ def test_every_command_shares_the_identity_and_host_key_policy(remote: Settings)
             "StrictHostKeyChecking=accept-new",
         ]
         assert "StrictHostKeyChecking=no" not in argv
+        assert {"ConnectTimeout=15", "ServerAliveInterval=15", "ServerAliveCountMax=4"} <= set(argv)
         assert "UserKnownHostsFile" not in " ".join(argv)
 
 
@@ -63,7 +64,7 @@ def test_rsync_transport_quotes_only_what_needs_it(remote: Settings) -> None:
     """Rsync splits the transport itself, so an unquoted space would tear the key path in two."""
     assert "'/home/my user/id_rsa'" in rsync_argv(remote, Path("/l"), "/r")[5]
     plain = dataclasses.replace(remote, ssh_key_path="/k")
-    assert rsync_argv(plain, Path("/l"), "/r")[5] == "ssh -i /k -o StrictHostKeyChecking=accept-new"
+    assert rsync_argv(plain, Path("/l"), "/r")[5].startswith("ssh -i /k -o StrictHostKey")
 
 
 def test_the_key_is_never_read(remote: Settings, tmp_path: Path) -> None:

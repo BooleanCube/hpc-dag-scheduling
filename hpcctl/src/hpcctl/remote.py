@@ -10,6 +10,12 @@ from pathlib import Path
 
 from hpcctl.config import Settings
 
+TIMEOUTS = ("ConnectTimeout=15", "ServerAliveInterval=15", "ServerAliveCountMax=4")
+"""Give up after 15 seconds without a connection, or a minute without a reply on an open one.
+
+By default ``ssh`` can wait for hours on a connection that has silently died.
+"""
+
 
 def ssh_options(settings: Settings) -> list[str]:
     """Return the options that ``ssh`` and ``scp`` share.
@@ -20,7 +26,8 @@ def ssh_options(settings: Settings) -> list[str]:
     Returns:
         Identity and host-key options.
     """
-    return ["-i", settings.ssh_key_path, "-o", "StrictHostKeyChecking=accept-new"]
+    options = ["StrictHostKeyChecking=accept-new", *TIMEOUTS]
+    return ["-i", settings.ssh_key_path, *(part for option in options for part in ("-o", option))]
 
 
 def _address(settings: Settings, path: str) -> str:

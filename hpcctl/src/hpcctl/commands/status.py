@@ -20,8 +20,11 @@ from hpcctl.errors import ClusterStateError, HpcctlError
 from hpcctl.external import require_tools, run
 from hpcctl.remote import ssh_argv
 
-SQUEUE_FORMAT = "%.18i %.24j %.10T %.6D %.10M"
-"""``squeue`` format: job ID, name, state, node count, elapsed."""
+SQUEUE_FORMAT = "%i %j %T %D %M"
+"""``squeue`` format: job ID, name, state, node count, elapsed.
+
+No field has a width, because ``squeue`` cuts longer values off: ``CONFIGURING`` has 11 letters.
+"""
 
 FAILED_STATES = frozenset(
     {

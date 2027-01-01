@@ -8,6 +8,7 @@ parsing while still requiring no network, no credentials, and no real tooling.
 
 import json
 import os
+import re
 import shlex
 import stat
 from pathlib import Path
@@ -17,6 +18,7 @@ from conftest import blank_env
 from typer.testing import CliRunner
 
 from hpcctl.cli import app
+from hpcctl.commands.status import SQUEUE_FORMAT
 from hpcctl.exit_codes import ExitCode
 
 DESCRIBE_PAYLOAD = {
@@ -222,6 +224,9 @@ class TestStatusLive:
         result = runner.invoke(app, ["status", "--execute"], env=blank_env(**LIVE_ENV))
         assert "<no jobs>" in result.stdout
         assert "dry-run" not in result.stdout
+
+    def test_no_queue_field_has_a_width_that_would_cut_it_off(self) -> None:
+        assert re.fullmatch(r"(%[A-Za-z] ?)+", SQUEUE_FORMAT)
 
     def test_queue_rows_are_tabulated(self, runner: CliRunner, tools: Recorder) -> None:
         tools.install(

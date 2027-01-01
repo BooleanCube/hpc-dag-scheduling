@@ -126,6 +126,7 @@ class TestDirectiveContent:
         assert f"{SBATCH_PREFIX}--nodes=1" in script
         # ranks are always nodes + 1: the scheduler shares the first instance with a worker
         assert f"{SBATCH_PREFIX}--ntasks=2" in script
+        assert f"{SBATCH_PREFIX}--exclusive" in script.splitlines()
         assert f"{SBATCH_PREFIX}--time=00:30:00" in script
 
     def test_log_paths_land_in_the_remote_dag_dir(self, script: str) -> None:

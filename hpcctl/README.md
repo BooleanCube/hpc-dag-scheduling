@@ -47,7 +47,8 @@ gives every instance one worker and wraps the scheduler (the highest rank, by en
 convention) onto the first instance beside worker rank 0, so no machine idles under the
 scheduler. Omit `-n` for `HPCCTL_NODES` (default 1 → 2 ranks); the count must sit within the
 queue's `HPCCTL_MIN_NODES`/`HPCCTL_MAX_NODES` bounds or submit refuses it locally. `--ntasks`
-overrides the derivation for irregular experiments.
+overrides the derivation for irregular experiments. Jobs get their machines exclusively, so
+ones that overlap do not affect each other's timings.
 
 **Results:** every job runs with cwd = `/shared/dags/results/<job id>/` on the shared
 filesystem. `result <job id>` downloads the Slurm stdout log, the stderr log (absent for a
