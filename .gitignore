@@ -96,7 +96,7 @@ aws_credentials
 *.yaml
 *.yml
 
-# /shared is the serialization contract between /vmath and /engine.
+# /shared is the serialization contract between /frontend and /engine.
 !/shared/**/*.json
 !/shared/**/*.yaml
 # CI definitions must be tracked.

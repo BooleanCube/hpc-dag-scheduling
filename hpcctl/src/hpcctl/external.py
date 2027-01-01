@@ -7,17 +7,21 @@ what dry-run prints is a command the user can actually paste, correctly quoted.
 
 Tools are discovered at call time rather than imported as dependencies: the dry-run path must
 work on a machine with neither ``pcluster`` nor ``aws`` installed.
+
+Every command has a time limit, so that nothing hangs for ever.
 """
 
 import shutil
 import subprocess
+import time
 from collections.abc import Sequence
+from typing import Final
 
 from hpcctl import console
 from hpcctl.errors import ExternalCommandError, ToolMissingError
 
 INSTALL_HINTS: dict[str, str] = {
-    "pcluster": "pip install aws-parallelcluster",
+    "pcluster": "run 'uv sync' from the repository root (installs aws-parallelcluster)",
     "aws": "See https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html",
     "rsync": "apt-get install -y rsync",
     "ssh": "apt-get install -y openssh-client",
@@ -26,101 +30,65 @@ INSTALL_HINTS: dict[str, str] = {
 """Actionable install hint per tool, surfaced when a live command needs a missing one."""
 
 
-def find_tool(name: str) -> str | None:
-    """Locate an external tool without raising.
+COMMAND_LIMIT: Final = 5 * 60.0
+"""Seconds an ordinary command may take. They normally take a few.
 
-    Args:
-        name: Executable name to look up on PATH.
+``submit`` runs at most six commands, so it can never take longer than half an hour.
+"""
 
-    Returns:
-        The absolute path, or ``None`` when the tool is not installed.
-    """
-    return shutil.which(name)
+TRANSFER_LIMIT: Final = 30 * 60.0
+"""Seconds allowed for cluster creation requests, builds, and transfers of any size."""
 
+TIMED_OUT: Final = 124
+"""Exit status reported for a command that was stopped, as the ``timeout`` utility does."""
 
-def require_tool(name: str) -> str:
-    """Return the absolute path to an external tool.
-
-    Args:
-        name: Executable name to look up on PATH.
-
-    Returns:
-        The absolute path to the tool.
-
-    Raises:
-        ToolMissingError: If the tool is not on PATH. Exits 5, with an install hint.
-    """
-    found = find_tool(name)
-    if found is None:
-        raise ToolMissingError(
-            f"required tool {name!r} is not on PATH",
-            hint=INSTALL_HINTS.get(name, f"Install {name} and re-run."),
-        )
-    return found
+_POLL: Final = 1.0
+_GRACE: Final = 5.0
+"""Seconds between looks at the clock, and for a command to exit once it is told to."""
 
 
-def require_tools(*names: str) -> dict[str, str]:
-    """Resolve several tools at once, reporting all missing ones together.
+def require_tools(*names: str) -> None:
+    """Check that tools are installed, reporting all missing ones together.
 
     Args:
         *names: Executable names to look up.
 
-    Returns:
-        A mapping of name to absolute path.
-
     Raises:
         ToolMissingError: If any tool is missing. Names every missing tool in one message.
     """
-    found: dict[str, str] = {}
-    absent: list[str] = []
-    for name in names:
-        path = find_tool(name)
-        if path is None:
-            absent.append(name)
-        else:
-            found[name] = path
+    absent = [name for name in names if shutil.which(name) is None]
     if absent:
         hints = "; ".join(f"{name}: {INSTALL_HINTS.get(name, 'install it')}" for name in absent)
         raise ToolMissingError(
             f"required tool(s) not on PATH: {', '.join(absent)}",
             hint=hints,
         )
-    return found
 
 
 def run(
     argv: Sequence[str],
     *,
-    dry_run: bool,
     check: bool = True,
     capture: bool = True,
-) -> subprocess.CompletedProcess[str] | None:
-    """Execute an external command, or print it when in dry-run.
+    limit: float = COMMAND_LIMIT,
+) -> subprocess.CompletedProcess[str]:
+    """Execute an external command.
 
     Args:
         argv: Command as an argument vector. Never a shell string.
-        dry_run: When true, render the command and return None without executing.
         check: Raise ExternalCommandError (exit 6) on a non-zero return code.
         capture: Capture stdout/stderr rather than streaming to the terminal.
+        limit: Seconds after which the command is stopped, which counts as a failure.
 
     Returns:
-        The completed process, or None in dry-run.
+        The completed process. Its status is :data:`TIMED_OUT` if it was stopped.
 
     Raises:
-        ExternalCommandError: If the command fails and ``check`` is set.
+        ExternalCommandError: If the command fails or is stopped, and ``check`` is set.
         ToolMissingError: If the executable disappeared between discovery and execution.
     """
-    if dry_run:
-        console.render_command(argv)
-        return None
-
     try:
-        completed = subprocess.run(  # noqa: S603 - argv list, never shell=True
-            list(argv),
-            check=False,
-            capture_output=capture,
-            text=True,
-        )
+        completed = _run_with_limit(list(argv), capture=capture, limit=limit)
     except FileNotFoundError as exc:
         raise ToolMissingError(
             f"command not found: {argv[0]!r}",
@@ -128,94 +96,67 @@ def run(
         ) from exc
 
     if check and completed.returncode != 0:
-        # Fall back to stdout when stderr is empty: pcluster reports validation failures as
-        # JSON on *stdout*, and an error whose diagnostic text is captured but never surfaced
-        # sends the operator off to re-run the command by hand (observed on first live boot).
+        # pcluster reports validation failures as JSON on stdout, so fall back to it.
+        what = (
+            f"command was stopped because it did not finish within {limit / 60:g} minutes"
+            if completed.returncode == TIMED_OUT
+            else f"command failed with exit status {completed.returncode}"
+        )
         raise ExternalCommandError(
-            f"command failed with exit status {completed.returncode}: "
-            f"{console.format_command(argv)}",
+            f"{what}: {console.format_command(argv)}",
             returncode=completed.returncode,
             stderr=(completed.stderr or "").strip() or (completed.stdout or "").strip(),
         )
     return completed
 
 
-def ssh_argv(
-    *, key_path: str, user: str, host: str, remote_command: str | None = None
-) -> list[str]:
-    """Build an ``ssh`` argument vector with the project's host-key policy.
+def _run_with_limit(
+    argv: list[str], *, capture: bool, limit: float
+) -> subprocess.CompletedProcess[str]:
+    """Run a command, stopping it once its time is up.
 
-    ``StrictHostKeyChecking=accept-new`` rather than ``no``: it still pins the key after first
-    contact, so it protects against a later MITM while not prompting on first connect. Never
-    ``no``, and never ``UserKnownHostsFile=/dev/null``.
-
-    Args:
-        key_path: Path to the private key. Only the path is ever used or printed.
-        user: Remote login user.
-        host: Remote hostname or IP.
-        remote_command: Optional command to run remotely.
-
-    Returns:
-        The ``ssh`` argument vector.
-    """
-    argv = [
-        "ssh",
-        "-i",
-        key_path,
-        "-o",
-        "StrictHostKeyChecking=accept-new",
-        f"{user}@{host}",
-    ]
-    if remote_command is not None:
-        argv.append(remote_command)
-    return argv
-
-
-def scp_fetch_argv(
-    *, key_path: str, user: str, host: str, remote: str, local: str, recursive: bool = False
-) -> list[str]:
-    """Build an ``scp`` argument vector that downloads from the head node.
-
-    The remote path may contain a glob: scp hands it to the remote shell for expansion, which
-    is what lets one command fetch ``*-<jobid>.out`` without knowing the job's name.
+    The limit is measured on the real clock. ``subprocess`` measures its own timeout on a clock that
+    stands still while the computer sleeps, so a command caught by sleep could outlive it by hours.
 
     Args:
-        key_path: Path to the private key.
-        user: Remote login user.
-        host: Remote hostname or IP.
-        remote: Remote source path or glob.
-        local: Local destination directory.
-        recursive: Copy directories recursively.
+        argv: Command as an argument vector.
+        capture: Whether to capture the output.
+        limit: Seconds the command may take.
 
     Returns:
-        The ``scp`` argument vector.
+        The completed process, with whatever it printed before it ended or was stopped.
     """
-    argv = ["scp", "-i", key_path, "-o", "StrictHostKeyChecking=accept-new"]
-    if recursive:
-        argv.append("-r")
-    argv.extend([f"{user}@{host}:{remote}", local])
-    return argv
+    pipe = subprocess.PIPE if capture else None
+    deadline = time.time() + limit
+    with subprocess.Popen(argv, stdout=pipe, stderr=pipe, text=True) as process:  # noqa: S603
+        try:
+            while True:
+                try:
+                    out, err = process.communicate(timeout=min(_POLL, limit))
+                    return subprocess.CompletedProcess(argv, process.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if time.time() >= deadline:
+                        break
+            # Ask first: scp then also stops the ssh process it started.
+            process.terminate()
+            try:
+                out, err = process.communicate(timeout=_GRACE)
+            except subprocess.TimeoutExpired as stuck:
+                process.kill()
+                out, err = _text(stuck.stdout), _text(stuck.stderr)
+        except BaseException:
+            process.kill()
+            raise
+    return subprocess.CompletedProcess(argv, TIMED_OUT, out, err)
 
 
-def scp_argv(*, key_path: str, local: str, user: str, host: str, remote: str) -> list[str]:
-    """Build an ``scp`` argument vector with the project's host-key policy.
+def _text(output: str | bytes | None) -> str:
+    """Return partial output as text. ``subprocess`` reports it as bytes even in text mode.
 
     Args:
-        key_path: Path to the private key.
-        local: Local source path.
-        user: Remote login user.
-        host: Remote hostname or IP.
-        remote: Remote destination path.
+        output: Output collected so far, if any.
 
     Returns:
-        The ``scp`` argument vector.
+        The text.
     """
-    return [
-        "scp",
-        "-i",
-        key_path,
-        "-o",
-        "StrictHostKeyChecking=accept-new",
-        local,
-        f"{user}@{host}:{remote}",
-    ]
+    return output.decode(errors="replace") if isinstance(output, bytes) else output or ""

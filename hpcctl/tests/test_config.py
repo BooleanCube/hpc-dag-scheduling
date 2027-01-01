@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 from hpcctl.config import (
-    REQUIRED_ALWAYS,
-    REQUIRED_FOR_REMOTE,
+    REQUIRED_TO_CREATE,
+    REQUIRED_TO_USE,
     Settings,
     color_disabled,
     dry_run_forced,
@@ -35,7 +35,7 @@ class TestDefaults:
     def test_every_documented_default(self) -> None:
         s = load_settings(live=False)
         assert s.cluster_name == "hpc-dag-baseline"
-        assert s.os_image == "ubuntu2204"
+        assert s.os_image == "ubuntu2404"
         assert s.head_instance_type == "t3.medium"
         assert s.compute_instance_type == "c5.large"
         assert s.queue_name == "compute"
@@ -86,9 +86,6 @@ class TestDefaults:
 
     def test_ssh_key_path_is_expanded(self) -> None:
         assert "~" not in load_settings(live=False).ssh_key_path
-
-    def test_schema_path_resolves_to_the_repository_contract(self) -> None:
-        assert load_settings(live=False).schema_path.name == "dag_schema.json"
 
     def test_empty_string_is_treated_as_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("HPCCTL_QUEUE_NAME", "   ")
@@ -171,7 +168,7 @@ class TestLiveResolution:
         """One failure per run would mean four runs to discover four problems."""
         with pytest.raises(MissingConfigError) as excinfo:
             load_settings(live=True)
-        assert set(excinfo.value.variables) == set(REQUIRED_ALWAYS)
+        assert set(excinfo.value.variables) == set(REQUIRED_TO_CREATE)
 
     def test_message_lists_them(self) -> None:
         with pytest.raises(MissingConfigError, match="HPCCTL_KEY_NAME"):
@@ -192,7 +189,7 @@ class TestLiveResolution:
     def test_required_set_is_per_command(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A remote command must not demand the cluster-creation variables."""
         monkeypatch.setenv("AWS_REGION", "us-east-1")
-        settings = load_settings(live=True, required=REQUIRED_FOR_REMOTE)
+        settings = load_settings(live=True, required=REQUIRED_TO_USE)
         assert settings.region == "us-east-1"
 
     def test_head_node_host_is_never_required(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,12 +199,12 @@ class TestLiveResolution:
         ``pcluster describe-cluster`` when unset (see hpcctl.discovery).
         """
         monkeypatch.setenv("AWS_REGION", "us-east-1")
-        settings = load_settings(live=True, required=REQUIRED_FOR_REMOTE)
+        settings = load_settings(live=True, required=REQUIRED_TO_USE)
         assert "HPCCTL_HEAD_NODE_HOST" in settings.missing
 
     def test_remote_command_still_fails_without_its_own_variable(self) -> None:
         with pytest.raises(MissingConfigError) as excinfo:
-            load_settings(live=True, required=REQUIRED_FOR_REMOTE)
+            load_settings(live=True, required=REQUIRED_TO_USE)
         assert excinfo.value.variables == ("AWS_REGION",)
 
     def test_exit_code_is_config(self) -> None:
@@ -232,9 +229,9 @@ class TestStrict:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """HPCCTL_HEAD_NODE_HOST is recorded as missing but does not block a boot."""
-        for name in REQUIRED_ALWAYS:
+        for name in REQUIRED_TO_CREATE:
             monkeypatch.setenv(name, "x")
-        settings = load_settings(live=False, strict=True, required=REQUIRED_ALWAYS)
+        settings = load_settings(live=False, strict=True, required=REQUIRED_TO_CREATE)
         assert settings.missing == ("HPCCTL_HEAD_NODE_HOST",)
 
     def test_strict_hint_mentions_the_flag(self) -> None:

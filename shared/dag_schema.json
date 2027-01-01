@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://booleancube.github.io/hpc-dag-scheduling/schemas/dag_schema.json",
   "title": "HPC Mathematical DAG Serialization Contract",
-  "description": "Serialization contract linking the Python `/vmath` DAG builder (producer) to the C++ MPI `/engine` (consumer). This document encodes STRUCTURAL validity only. Per the Lazy Evaluation protocol, the Python builder has already proven mathematical and graph-theoretic validity (shape alignment, tensor rank, acyclicity, init completeness) before serialization; a document that validates against this schema is assumed by the engine to be mathematically sound. The engine is responsible only for runtime physics (OOM, MPI deadlock, schema parse failure, Slurm preemption, NaN/Inf). The layout is deliberately flat: a single top-level `nodes` array that a C++ parser (nlohmann::json, RapidJSON) can iterate once, dispatching on the `op` field. There is no recursion and no polymorphic nesting. CURRENT VERSION: 1.2.0. History -- 1.0.0: initial contract. 1.1.0: an empty `shape`/`output_shape` array now denotes a rank-0 (scalar) tensor, which makes the vector-vector case of `dot_product` representable; `init` was still restricted to rank 1 or higher. 1.2.0: adds two primitive ops, `multiply` (elementwise/Hadamard product, two operands of identical shape) and `mod` (elementwise non-negative remainder by a required positive scalar `modulus`), and lifts the 1.1.0 rank-1 floor on `init` so rank-0 source tensors are legal. These three changes exist to support Python-side COMPOSITE operations -- Maclaurin series for sin/cos/exp/sinh/cosh, and binary exponentiation for pow/powmod/matpow -- which expand at build time into subgraphs of primitives. The engine implements only the primitives in the `op` enum and never sees a composite. Every 1.0.0 and 1.1.0 document remains valid under 1.2.0 (all changes are additions or relaxations), but a consumer written against an earlier version must learn the two new `op` values, must handle the `modulus` field, and must be able to handle an empty extent array -- compute element counts as the product of the extents and the rank-0 case resolves itself.",
+  "description": "Serialization contract linking the Python `/frontend` DAG builder (producer) to the C++ MPI `/engine` (consumer). This document encodes STRUCTURAL validity only. Per the Lazy Evaluation protocol, the Python builder has already proven mathematical and graph-theoretic validity (shape alignment, tensor rank, acyclicity, init completeness) before serialization; a document that validates against this schema is assumed by the engine to be mathematically sound. The engine is responsible only for runtime physics (OOM, MPI deadlock, schema parse failure, Slurm preemption, NaN/Inf). The layout is deliberately flat: a single top-level `nodes` array that a C++ parser (nlohmann::json, RapidJSON) can iterate once, dispatching on the `op` field. There is no recursion and no polymorphic nesting.",
   "type": "object",
   "required": ["metadata", "nodes", "outputs"],
   "additionalProperties": false,
@@ -33,14 +33,14 @@
       "properties": {
         "schema_version": {
           "type": "string",
-          "description": "Semantic version of THIS contract that the producer targeted. The engine must reject a document whose major version differs from the version it was compiled against; differing minor/patch versions are backward compatible.",
-          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
-          "examples": ["1.2.0"]
+          "description": "Semantic version of THIS contract that the producer targeted. The engine must reject a document whose major version differs from the version it was compiled against; an engine accepts documents of its own or an older minor version. A newer minor version may use operations or fields that the engine does not know.",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$(?!\\n)",
+          "examples": ["1.3.0"]
         },
         "dag_id": {
           "type": "string",
           "description": "Stable identifier for this DAG instance, used to correlate scheduler traces, engine logs, and result artifacts.",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$(?!\\n)"
         },
         "ordering": {
           "const": "topological",
@@ -57,7 +57,7 @@
         },
         "generator": {
           "type": "string",
-          "description": "Name and version of the producing builder, e.g. 'vmath-builder 0.3.1'.",
+          "description": "Name and version of the producing builder, e.g. 'frontend-builder 0.3.1'.",
           "maxLength": 256
         }
       }
@@ -65,16 +65,17 @@
     "nodeId": {
       "type": "string",
       "description": "Stable node identifier. Edges are expressed as references to these IDs, never as nested node objects.",
-      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$(?!\\n)"
     },
     "shape": {
       "type": "array",
-      "description": "Tensor shape as an ordered list of strictly positive extents. Rank is the array length: rank 1 is a vector, rank 2 a matrix. An EMPTY array denotes rank 0, a single scalar element. The C++ consumer needs no special case for it: the element count of any node is the product of its extents, and the product of an empty list is 1, so a rank-0 buffer allocates exactly one element (this matches NumPy, where `numpy.zeros(()).size == 1`). As of 1.2.0 rank 0 may appear anywhere a shape may: it arises as a DERIVED result from a vector-vector `dot_product`, whose contraction collapses both operands, and it may also be declared directly by an `init` node (the 1.1.0 rank-1 floor on `init` was lifted in 1.2.0 once elementwise `multiply`/`mod` gave rank-0 sources something to feed).",
+      "description": "Tensor shape as an ordered list of strictly positive extents. Rank is the array length: rank 1 is a vector, rank 2 a matrix. An EMPTY array denotes rank 0, a single scalar element. The C++ consumer needs no special case for it: the element count of any node is the product of its extents, and the product of an empty list is 1, so a rank-0 buffer allocates exactly one element (this matches NumPy, where `numpy.zeros(()).size == 1`). Rank 0 may appear anywhere a shape may: as the result of a vector-vector `dot_product`, or declared directly by an `init` node.",
       "minItems": 0,
       "maxItems": 8,
       "items": {
         "type": "integer",
-        "minimum": 1
+        "minimum": 1,
+        "maximum": 9223372036854775807
       }
     },
     "dtype": {
@@ -90,7 +91,8 @@
         "est_flops": {
           "type": "number",
           "description": "Producer's estimate of the floating-point operation count for this node.",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 1.7976931348623157e308
         },
         "priority": {
           "type": "integer",
@@ -108,7 +110,24 @@
         "op": {
           "type": "string",
           "description": "Operation discriminator. The engine dispatches on this field.",
-          "enum": ["init", "add", "multiply", "scale", "mod", "dot_product", "cross_product"]
+          "enum": [
+            "init",
+            "add",
+            "multiply",
+            "scale",
+            "mod",
+            "dot_product",
+            "cross_product",
+            "transpose",
+            "divide",
+            "sqrt",
+            "cholesky",
+            "solve_triangular",
+            "slice",
+            "concat",
+            "sort",
+            "pct_rank"
+          ]
         },
         "output_shape": {
           "$ref": "#/$defs/shape",
@@ -117,7 +136,7 @@
         "dtype": { "$ref": "#/$defs/dtype" },
         "inputs": {
           "type": "array",
-          "description": "Ordered references to the IDs of this node's operand nodes. Order is significant for non-commutative ops (`dot_product`, `cross_product`). Present on every non-init node and absent on `init` nodes.",
+          "description": "Ordered references to the IDs of this node's operand nodes. Order is significant for non-commutative ops (`dot_product`, `cross_product`, `divide`, `solve_triangular`, `concat`). Present on every non-init node and absent on `init` nodes.",
           "items": { "$ref": "#/$defs/nodeId" }
         },
         "seed": {
@@ -128,21 +147,44 @@
         },
         "shape": {
           "$ref": "#/$defs/shape",
-          "description": "Explicit shape definition for an `init` node. Required on `init`; its absence is an UninitializedNodeError on the Python side. Equals `output_shape`. Any rank from 0 to 8 is permitted: schema 1.1.0 restricted init to rank 1 or higher on the grounds that no op could consume a rank-0 source, but 1.2.0 added the elementwise `multiply` and `mod` ops and the composite expansions that need rank-0 constants, so that restriction was lifted."
+          "description": "Explicit shape definition for an `init` node. Required on `init`; its absence is an UninitializedNodeError on the Python side. Equals `output_shape`. Any rank from 0 to 8 is permitted."
         },
         "distribution": {
           "type": "string",
-          "description": "PRNG distribution used to fill an `init` node. `zeros` and `ones` ignore the seed but still require it, so the engine needs no conditional logic. `ones` doubles as the contract's CONSTANT-TENSOR mechanism: the composite expansions emit an `ones` init to represent the x**0 term of a Maclaurin series and the result of `pow(x, 0)`, since there is no dedicated constant op. There is deliberately no `eye`/identity distribution, which is why `matpow(A, 0)` is rejected by the Python builder rather than expanded.",
-          "enum": ["uniform", "normal", "zeros", "ones"]
+          "description": "PRNG distribution used to fill an `init` node. `uniform` is uniform on the half-open interval [0, 1). `normal` is the standard normal distribution, with mean 0 and variance 1. `zeros`, `ones` and `eye` ignore the seed but still require it, so the engine needs no conditional logic. `ones`, scaled, is also how the producer writes any other constant, since there is no dedicated constant op. `eye` is the identity matrix: 1 on the diagonal and 0 elsewhere. It is legal only on a square rank-2 shape; the Python builder proves squareness, which JSON Schema cannot express.",
+          "enum": ["uniform", "normal", "zeros", "ones", "eye"]
         },
         "factor": {
           "type": "number",
-          "description": "Scalar multiplier for a `scale` node. Required on `scale` and forbidden elsewhere."
+          "description": "Finite scalar multiplier for a `scale` node. Required on `scale` and forbidden elsewhere. Round it to the dtype of the operand before use; the producer has proven that it stays finite there.",
+          "minimum": -1.7976931348623157e308,
+          "maximum": 1.7976931348623157e308
         },
         "modulus": {
           "type": "number",
-          "description": "Positive scalar modulus for a `mod` node. Required on `mod` and forbidden elsewhere. SEMANTICS FOR THE ENGINE: the result is the NON-NEGATIVE remainder in the half-open interval [0, modulus), i.e. floored (Euclidean) modulo as in Python's `%` and NumPy's `np.mod` -- NOT C's `std::fmod`, which returns a result carrying the sign of the dividend. Since the modulus is always positive, the correction is one branch: `r = std::fmod(a, m); if (r < 0) r += m;`. Floored semantics were chosen over fmod because they are what modular arithmetic means, they keep composite `powmod` expansions mathematically meaningful, and they match the NumPy operator the Python builder mirrors. Note that these are floating-point dtypes, so results are exact only while all operands stay inside the exactly-representable integer range of the dtype (2**53 for float64, 2**24 for float32); the Python builder checks this bound for `powmod`.",
-          "exclusiveMinimum": 0
+          "description": "Positive scalar modulus for a `mod` node. Required on `mod` and forbidden elsewhere. SEMANTICS FOR THE ENGINE: the result is the NON-NEGATIVE remainder in the half-open interval [0, modulus), i.e. floored (Euclidean) modulo as in Python's `%` and NumPy's `np.mod` -- NOT C's `std::fmod`, which returns a result carrying the sign of the dividend. Since the modulus is always positive, the correction is one branch: `r = std::fmod(a, m); if (r < 0) r += m;`. For a tiny negative dividend that addition can round to `modulus` itself, as it does in NumPy; that is acceptable. Round the modulus to the dtype of the operand before use; the producer has proven that it stays positive and finite there. Floored semantics were chosen over fmod because they are what modular arithmetic means, they keep composite `powmod` expansions mathematically meaningful, and they match the NumPy operator the Python builder mirrors. Note that these are floating-point dtypes, so results are exact only while all operands stay inside the exactly-representable integer range of the dtype (2**53 for float64, 2**24 for float32); the Python builder checks this bound for `powmod`.",
+          "exclusiveMinimum": 0,
+          "maximum": 1.7976931348623157e308
+        },
+        "axis": {
+          "type": "integer",
+          "description": "0-based axis that a `slice`, `concat`, `sort` or `pct_rank` node works along. Required on those ops and forbidden elsewhere. Never negative; the producer has proven it is less than the operand rank.",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "start": {
+          "type": "integer",
+          "description": "First index a `slice` node keeps along `axis`. Required on `slice` and forbidden elsewhere.",
+          "minimum": 0
+        },
+        "stop": {
+          "type": "integer",
+          "description": "One past the last index a `slice` node keeps along `axis`: the range is half-open, `[start, stop)`. Required on `slice` and forbidden elsewhere. The producer has proven `start < stop <= extent`.",
+          "minimum": 1
+        },
+        "transpose": {
+          "type": "boolean",
+          "description": "Whether a `solve_triangular` node solves against the transpose of its matrix. Required on `solve_triangular` and forbidden elsewhere. Not to be confused with the `transpose` op."
         },
         "label": {
           "type": "string",
@@ -241,6 +283,7 @@
           "then": {
             "properties": {
               "inputs": { "minItems": 2, "maxItems": 2 },
+              "output_shape": { "maxItems": 2 },
               "factor": false
             }
           }
@@ -254,7 +297,202 @@
           "then": {
             "properties": {
               "inputs": { "minItems": 2, "maxItems": 2 },
+              "output_shape": { "const": [3] },
               "factor": false
+            }
+          }
+        },
+        {
+          "description": "init with the eye distribution: the identity matrix is rank 2. Squareness was proven by the producer.",
+          "if": {
+            "properties": { "distribution": { "const": "eye" } },
+            "required": ["distribution"]
+          },
+          "then": {
+            "properties": {
+              "shape": { "minItems": 2, "maxItems": 2 },
+              "output_shape": { "minItems": 2, "maxItems": 2 }
+            }
+          }
+        },
+        {
+          "description": "transpose: exactly one rank-2 operand. Element (i, j) of the result is element (j, i) of the operand.",
+          "if": {
+            "properties": { "op": { "const": "transpose" } },
+            "required": ["op"]
+          },
+          "then": {
+            "properties": {
+              "inputs": { "minItems": 1, "maxItems": 1 },
+              "output_shape": { "minItems": 2, "maxItems": 2 },
+              "factor": false
+            }
+          }
+        },
+        {
+          "description": "divide: elementwise quotient of exactly two operands of identical shape, first over second. A zero divisor is a runtime anomaly for the engine to report.",
+          "if": {
+            "properties": { "op": { "const": "divide" } },
+            "required": ["op"]
+          },
+          "then": {
+            "properties": {
+              "inputs": { "minItems": 2, "maxItems": 2 },
+              "factor": false
+            }
+          }
+        },
+        {
+          "description": "sqrt: elementwise square root of exactly one operand. A negative element is a runtime anomaly for the engine to report.",
+          "if": {
+            "properties": { "op": { "const": "sqrt" } },
+            "required": ["op"]
+          },
+          "then": {
+            "properties": {
+              "inputs": { "minItems": 1, "maxItems": 1 },
+              "factor": false
+            }
+          }
+        },
+        {
+          "description": "cholesky: exactly one square rank-2 operand A. Returns the LOWER-triangular L with A = L * L^T and positive diagonal. SEMANTICS FOR THE ENGINE: read only the lower triangle of A, and set the strict upper triangle of the result to zero -- LAPACK `potrf` leaves the old values of A there, and consumers multiply L as a full matrix. A matrix that is not positive-definite is a runtime anomaly for the engine to report.",
+          "if": {
+            "properties": { "op": { "const": "cholesky" } },
+            "required": ["op"]
+          },
+          "then": {
+            "properties": {
+              "inputs": { "minItems": 1, "maxItems": 1 },
+              "output_shape": { "minItems": 2, "maxItems": 2 },
+              "factor": false
+            }
+          }
+        },
+        {
+          "description": "solve_triangular: operands are [L, b], with L square (n, n) and b of shape (n) or (n, m). Solves L x = b, or L^T x = b when `transpose` is true; the result has the shape of b. L is ALWAYS lower-triangular, whichever system is solved: `transpose` selects the operation, not the storage. Read only the lower triangle of L. A zero on the diagonal is a runtime anomaly for the engine to report. This block also forbids `transpose` on every other op.",
+          "if": {
+            "properties": { "op": { "const": "solve_triangular" } },
+            "required": ["op"]
+          },
+          "then": {
+            "required": ["transpose"],
+            "properties": {
+              "inputs": { "minItems": 2, "maxItems": 2 },
+              "output_shape": { "minItems": 1, "maxItems": 2 },
+              "factor": false
+            }
+          },
+          "else": {
+            "properties": {
+              "transpose": false
+            }
+          }
+        },
+        {
+          "description": "slice: exactly one operand, restricted to the half-open index range [start, stop) along `axis`. Every other axis is kept whole. This block also forbids `start` and `stop` on every other op.",
+          "if": {
+            "properties": { "op": { "const": "slice" } },
+            "required": ["op"]
+          },
+          "then": {
+            "required": ["axis", "start", "stop"],
+            "properties": {
+              "inputs": { "minItems": 1, "maxItems": 1 },
+              "factor": false
+            }
+          },
+          "else": {
+            "properties": {
+              "start": false,
+              "stop": false
+            }
+          }
+        },
+        {
+          "description": "concat: two or more operands joined along `axis` in `inputs` order. Operand shapes are equal except along `axis`. The same node may appear more than once.",
+          "if": {
+            "properties": { "op": { "const": "concat" } },
+            "required": ["op"]
+          },
+          "then": {
+            "required": ["axis"],
+            "properties": {
+              "inputs": { "minItems": 2 },
+              "factor": false
+            }
+          }
+        },
+        {
+          "description": "sort: exactly one operand, sorted in ASCENDING order along `axis`, each line along that axis independently.",
+          "if": {
+            "properties": { "op": { "const": "sort" } },
+            "required": ["op"]
+          },
+          "then": {
+            "required": ["axis"],
+            "properties": {
+              "inputs": { "minItems": 1, "maxItems": 1 },
+              "factor": false
+            }
+          }
+        },
+        {
+          "description": "pct_rank: exactly one operand. Each element is replaced by its 0-based position in an ascending sort of its line along `axis`, divided by (length - 1), so values lie in [0, 1]. Equal elements share the average of their positions: [1, 5, 5] gives [0, 0.75, 0.75]. The axis length is at least 2. Named pct_rank because `rank` already means both tensor rank and MPI rank.",
+          "if": {
+            "properties": { "op": { "const": "pct_rank" } },
+            "required": ["op"]
+          },
+          "then": {
+            "required": ["axis"],
+            "properties": {
+              "inputs": { "minItems": 1, "maxItems": 1 },
+              "factor": false
+            }
+          }
+        },
+        {
+          "description": "The next eight blocks: `axis` must exist in the output, which has the rank of the operand.",
+          "if": { "properties": { "axis": { "const": 0 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 1 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 2 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 2 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 3 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 3 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 4 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 4 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 5 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 5 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 6 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 6 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 7 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 7 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 8 } } }
+        },
+        {
+          "description": "Forbids `axis` on every op that does not work along one.",
+          "if": {
+            "properties": { "op": { "enum": ["slice", "concat", "sort", "pct_rank"] } },
+            "required": ["op"]
+          },
+          "else": {
+            "properties": {
+              "axis": false
             }
           }
         }

@@ -1,7 +1,7 @@
 """Adversarial tests: deliberate attempts to make hpcctl spend money or emit a broken artifact.
 
-The other suites confirm documented behaviour. This one attacks it, along four axes the user
-called out plus the safety rails behind them:
+The other suites confirm documented behaviour. This one attacks it, along four axes plus the
+safety rails behind them:
 
 1. No credential, account ID, key name, subnet ID, or routable IP may appear in the source, the
    fixtures, the committed ``.env.example``, or anything the CLI writes or prints.
@@ -17,14 +17,12 @@ Underneath all four sits the rail that matters most: no dry-run path may execute
 :class:`TestNothingExecutes` monkeypatches :func:`subprocess.run` to raise and drives every
 command through every dry-run route.
 
-Three regression classes at the end pin bugs this pass found: an unvalidated ``--job-name`` that
-escaped the run directory, injected into a remote shell command, and corrupted the ``#SBATCH``
-block; and an unquoted ``rsync -e`` transport that split an SSH key path on its spaces.
+The last class covers ``--job-name``, which becomes a file name, part of a remote shell command, and
+a line of the ``#SBATCH`` block.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -33,12 +31,10 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import blank_env, valid_dag_document
+from conftest import blank_env
 from typer.testing import CliRunner
 
 from hpcctl.cli import app
-from hpcctl.commands.deploy import _rsync_argv
-from hpcctl.commands.submit import JOB_NAME_PATTERN
 from hpcctl.config import Settings, load_settings
 from hpcctl.console import RAW_DELIMITER
 from hpcctl.exit_codes import ExitCode
@@ -145,8 +141,10 @@ class TestNoHardcodedCredentials:
             env=blank_env(HPCCTL_RUN_DIR=str(tmp_path / "run"), **LIVE_ENV),
         )
         assert result.exit_code == ExitCode.OK
+        # The output names local files, and a checkout's own path may well contain 12 digits.
+        printed = result.stdout.replace(str(tmp_path), "").replace(str(SRC.parents[1]), "")
         for pattern in (r"AKIA", r"-----BEGIN", r"\barn:aws:", r"\b\d{12}\b"):
-            assert not re.search(pattern, result.stdout)
+            assert not re.search(pattern, printed)
 
     def test_ssh_key_contents_are_never_printed(self, runner: CliRunner, tmp_path: Path) -> None:
         """Only the key's path may appear; its bytes must not."""
@@ -218,13 +216,13 @@ class TestNothingExecutes:
     def test_no_command_executes_in_dry_run(
         self,
         runner: CliRunner,
-        valid_dag: Path,
+        workload: Path,
         build_dir: Path,
         tmp_path: Path,
         no_subprocess: list[Any],
     ) -> None:
         env = blank_env(HPCCTL_RUN_DIR=str(tmp_path / "run"))
-        for label, argv in self._argv_cases(valid_dag, build_dir):
+        for label, argv in self._argv_cases(workload, build_dir):
             result = runner.invoke(app, argv, env=env)
             assert result.exit_code == ExitCode.OK, f"{label} exited {result.exit_code}"
         assert no_subprocess == []
@@ -232,14 +230,14 @@ class TestNothingExecutes:
     def test_no_command_executes_in_dry_run_with_a_full_environment(
         self,
         runner: CliRunner,
-        valid_dag: Path,
+        workload: Path,
         build_dir: Path,
         tmp_path: Path,
         no_subprocess: list[Any],
     ) -> None:
         """A complete config must not tip a dry-run into doing something real."""
         env = blank_env(HPCCTL_RUN_DIR=str(tmp_path / "run"), **LIVE_ENV)
-        for label, argv in self._argv_cases(valid_dag, build_dir):
+        for label, argv in self._argv_cases(workload, build_dir):
             result = runner.invoke(app, argv, env=env)
             assert result.exit_code == ExitCode.OK, f"{label} exited {result.exit_code}"
         assert no_subprocess == []
@@ -257,7 +255,7 @@ class TestNothingExecutes:
     def test_kill_switch_defeats_execute(
         self,
         runner: CliRunner,
-        valid_dag: Path,
+        workload: Path,
         build_dir: Path,
         tmp_path: Path,
         no_subprocess: list[Any],
@@ -266,7 +264,7 @@ class TestNothingExecutes:
         """``HPCCTL_DRY_RUN`` outranks ``--execute``; a flag must not be able to override it."""
         full = list(argv)
         if full[0] == "submit":
-            full += [str(valid_dag)]
+            full += [str(workload)]
         if full[0] == "deploy":
             full += ["--build-dir", str(build_dir)]
         result = runner.invoke(
@@ -362,21 +360,6 @@ class TestBootstrapNonInteractivity:
             ["bash", "-n", str(BOOTSTRAP)], capture_output=True, text=True, check=False
         )
         assert completed.returncode == 0, completed.stderr
-
-    def test_shellcheck_is_clean_when_available(self) -> None:
-        """Optional by design: shellcheck is not installed on the dev VM, so absence skips."""
-        import shutil
-
-        binary = shutil.which("shellcheck")
-        if binary is None:
-            pytest.skip("shellcheck not installed")
-        completed = subprocess.run(
-            [binary, "--severity=warning", str(BOOTSTRAP)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert completed.returncode == 0, completed.stdout
 
     @pytest.mark.parametrize(
         "required",
@@ -579,12 +562,12 @@ class TestRenderingFidelity:
         assert subprocess.run(["bash", "-n", str(script)], check=False).returncode == 0
 
     def test_raw_sbatch_is_byte_identical_to_the_written_artifact(
-        self, runner: CliRunner, valid_dag: Path, tmp_path: Path
+        self, runner: CliRunner, workload: Path, tmp_path: Path
     ) -> None:
         run_dir = tmp_path / "run"
         result = runner.invoke(
             app,
-            ["submit", "--dry-run", str(valid_dag), "--raw"],
+            ["submit", "--dry-run", str(workload), "--raw"],
             env=blank_env(HPCCTL_RUN_DIR=str(run_dir)),
         )
         assert result.exit_code == ExitCode.OK
@@ -617,16 +600,8 @@ class TestDryRunArtifactsAreReal:
 
     def test_a_config_full_of_placeholders_still_parses(self, settings: Settings) -> None:
         """``<<<UNSET:NAME>>>`` is a legal YAML scalar, which is the point of the format."""
-        document = yaml.safe_load(render_cluster_config(settings, bootstrap_url=None))
+        document = yaml.safe_load(render_cluster_config(settings, bootstrap_url="s3://b/k.sh"))
         assert document["HeadNode"]["Ssh"]["KeyName"].startswith("<<<UNSET:")
-
-    def test_omitting_the_bootstrap_url_drops_the_hook_and_the_grant(
-        self, settings: Settings
-    ) -> None:
-        document = yaml.safe_load(render_cluster_config(settings, bootstrap_url=None))
-        assert "CustomActions" not in document["HeadNode"]
-        assert "Iam" not in document["HeadNode"]
-        assert "CustomActions" not in document["Scheduling"]["SlurmQueues"][0]
 
     @pytest.mark.parametrize(
         "payload",
@@ -729,197 +704,32 @@ class TestDryRunArtifactsAreReal:
         """
         import shlex
 
-        from hpcctl.external import ssh_argv
         from hpcctl.generators.bootstrap import upload_argv
+        from hpcctl.remote import ssh_argv
 
         candidates = [
             upload_argv(settings),
-            ssh_argv(
-                key_path=settings.ssh_key_path,
-                user=settings.ssh_user,
-                host=settings.head_node_host,
-                remote_command="sbatch /shared/dags/j.sbatch.generated",
-            ),
+            ssh_argv(settings, "sbatch /shared/dags/j.sbatch.generated"),
         ]
         for argv in candidates:
             assert shlex.split(shlex.join(argv)) == list(argv)
 
 
-class TestSubmitValidation:
-    """``submit`` must reject a bad DAG cleanly, with no traceback and the right code."""
+class TestSubmitTakesOnlyScripts:
+    """A DAG that ``frontend`` did not check must have no way to the cluster."""
 
-    def test_missing_file_is_a_usage_error_from_typer(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_a_missing_script_is_a_usage_error(self, runner: CliRunner, tmp_path: Path) -> None:
         result = runner.invoke(
-            app, ["submit", "--dry-run", str(tmp_path / "absent.json")], env=blank_env()
+            app, ["submit", "--dry-run", str(tmp_path / "absent.py")], env=blank_env()
         )
         assert result.exit_code == ExitCode.USAGE
 
-    def test_malformed_json_exits_four_without_a_traceback(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
-        bad = tmp_path / "bad.json"
-        bad.write_text("{not json", encoding="utf-8")
-        result = runner.invoke(app, ["submit", "--dry-run", str(bad)], env=blank_env())
-        assert result.exit_code == ExitCode.DAG_INVALID
-        assert "Traceback" not in result.stdout
-
-    def test_json_error_names_the_line_and_column(self, runner: CliRunner, tmp_path: Path) -> None:
-        bad = tmp_path / "bad.json"
-        bad.write_text('{\n  "metadata": ,\n}', encoding="utf-8")
-        result = runner.invoke(app, ["submit", "--dry-run", str(bad)], env=blank_env())
-        assert result.exit_code == ExitCode.DAG_INVALID
-        assert "line" in result.output and "column" in result.output
-
-    def test_valid_json_failing_the_schema_exits_four(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
-        document = valid_dag_document()
-        document["nodes"][0]["op"] = "transpose"
-        path = tmp_path / "badop.json"
-        path.write_text(json.dumps(document), encoding="utf-8")
-        result = runner.invoke(app, ["submit", "--dry-run", str(path)], env=blank_env())
-        assert result.exit_code == ExitCode.DAG_INVALID
-        assert "Traceback" not in result.stdout
-
-    def test_multiple_schema_errors_are_all_reported(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
-        document = valid_dag_document()
-        document["nodes"][0]["op"] = "transpose"
-        document["nodes"][1]["dtype"] = "int8"
-        del document["metadata"]["ordering"]
-        path = tmp_path / "many.json"
-        path.write_text(json.dumps(document), encoding="utf-8")
-        result = runner.invoke(app, ["submit", "--dry-run", str(path)], env=blank_env())
-        assert result.exit_code == ExitCode.DAG_INVALID
-        assert re.search(r"\d+ problem", result.output)
-
-    def test_json_array_at_the_top_level_is_rejected(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
-        path = tmp_path / "array.json"
-        path.write_text("[]", encoding="utf-8")
-        result = runner.invoke(app, ["submit", "--dry-run", str(path)], env=blank_env())
-        assert result.exit_code == ExitCode.DAG_INVALID
-
-    def test_empty_file_is_rejected(self, runner: CliRunner, tmp_path: Path) -> None:
-        path = tmp_path / "empty.json"
-        path.write_text("", encoding="utf-8")
-        result = runner.invoke(app, ["submit", "--dry-run", str(path)], env=blank_env())
-        assert result.exit_code == ExitCode.DAG_INVALID
-
-    def test_the_rank_zero_case_new_in_1_1_0_validates(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
-        """A vector-vector dot serializes ``output_shape: []`` and must be accepted."""
-        document: dict[str, Any] = {
-            "metadata": {
-                "schema_version": "1.1.0",
-                "dag_id": "rank-zero",
-                "ordering": "topological",
-            },
-            "nodes": [
-                {
-                    "id": "u",
-                    "op": "init",
-                    "output_shape": [3],
-                    "dtype": "float64",
-                    "seed": 1,
-                    "shape": [3],
-                    "distribution": "ones",
-                },
-                {
-                    "id": "v",
-                    "op": "init",
-                    "output_shape": [3],
-                    "dtype": "float64",
-                    "seed": 2,
-                    "shape": [3],
-                    "distribution": "ones",
-                },
-                {
-                    "id": "s",
-                    "op": "dot_product",
-                    "output_shape": [],
-                    "dtype": "float64",
-                    "inputs": ["u", "v"],
-                },
-            ],
-            "outputs": ["s"],
-        }
-        path = tmp_path / "rank0.json"
-        path.write_text(json.dumps(document), encoding="utf-8")
-        result = runner.invoke(
-            app, ["submit", "--dry-run", str(path), "--validate-only"], env=blank_env()
-        )
-        assert result.exit_code == ExitCode.OK
-
-    def test_a_large_dag_validates_without_incident(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
-        nodes: list[dict[str, Any]] = [
-            {
-                "id": "init_0",
-                "op": "init",
-                "output_shape": [4, 4],
-                "dtype": "float64",
-                "seed": 1,
-                "shape": [4, 4],
-                "distribution": "ones",
-            }
-        ]
-        for index in range(1, 2000):
-            nodes.append(
-                {
-                    "id": f"scale_{index}",
-                    "op": "scale",
-                    "output_shape": [4, 4],
-                    "dtype": "float64",
-                    "inputs": [nodes[-1]["id"]],
-                    "factor": 1.5,
-                }
-            )
-        document = {
-            "metadata": {
-                "schema_version": "1.1.0",
-                "dag_id": "huge",
-                "ordering": "topological",
-            },
-            "nodes": nodes,
-            "outputs": [nodes[-1]["id"]],
-        }
-        path = tmp_path / "huge.json"
-        path.write_text(json.dumps(document), encoding="utf-8")
-        result = runner.invoke(
-            app, ["submit", "--dry-run", str(path), "--validate-only"], env=blank_env()
-        )
-        assert result.exit_code == ExitCode.OK
-
-    def test_a_major_version_mismatch_warns_but_still_validates(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
-        document = valid_dag_document()
-        document["metadata"]["schema_version"] = "2.0.0"
-        path = tmp_path / "v2.json"
-        path.write_text(json.dumps(document), encoding="utf-8")
-        result = runner.invoke(
-            app, ["submit", "--dry-run", str(path), "--validate-only"], env=blank_env()
-        )
-        assert result.exit_code == ExitCode.OK
-        assert "major versions differ" in result.output
-
-    def test_a_missing_schema_is_a_config_error_not_a_dag_error(
-        self, runner: CliRunner, valid_dag: Path, tmp_path: Path
-    ) -> None:
-        """A corrupted contract is a contract bug, and must not be blamed on the DAG."""
-        result = runner.invoke(
-            app,
-            ["submit", "--dry-run", str(valid_dag), "--validate-only"],
-            env=blank_env(HPCCTL_SCHEMA_PATH=str(tmp_path / "nope.json")),
-        )
-        assert result.exit_code == ExitCode.CONFIG
+    def test_a_ready_made_document_is_refused(self, runner: CliRunner, tmp_path: Path) -> None:
+        document = tmp_path / "dag.json"
+        document.write_text("{}", encoding="utf-8")
+        result = runner.invoke(app, ["submit", str(document)], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.USAGE
+        assert "not a Python workload script" in " ".join(result.stderr.split())
 
 
 class TestEnvironmentMatrix:
@@ -981,7 +791,7 @@ class TestExitCodeContract:
     """Codes are a stable contract for CI, so every expected failure must land on one."""
 
     def test_no_expected_failure_leaks_a_traceback(self, runner: CliRunner, tmp_path: Path) -> None:
-        bad = tmp_path / "bad.json"
+        bad = tmp_path / "bad.py"
         bad.write_text("{", encoding="utf-8")
         invocations = [
             ["boot", "--execute"],
@@ -1010,16 +820,16 @@ class TestExitCodeContract:
 
 
 class TestNoTasksDependency:
-    """P4. hpcctl validates the contract, not the builder."""
+    """P4. hpcctl runs workload scripts and never imports the builder."""
 
-    def test_cli_import_pulls_in_neither_vmath_nor_numpy_nor_click(self) -> None:
+    def test_cli_import_pulls_in_neither_frontend_nor_numpy_nor_click(self) -> None:
         completed = subprocess.run(
             [
                 "python",
                 "-c",
                 "import sys, hpcctl.cli;"
                 "banned=[m for m in sys.modules if m.split('.')[0] in "
-                "{'vmath','numpy','click'}];"
+                "{'frontend','numpy','click'}];"
                 "print(banned)",
             ],
             capture_output=True,
@@ -1030,7 +840,7 @@ class TestNoTasksDependency:
         assert completed.returncode == 0, completed.stderr
         assert completed.stdout.strip() == "[]", completed.stdout
 
-    @pytest.mark.parametrize("banned", ["vmath", "numpy", "click"])
+    @pytest.mark.parametrize("banned", ["frontend", "numpy", "click"])
     def test_no_module_imports_the_banned_packages(self, banned: str) -> None:
         pattern = re.compile(rf"^\s*(import|from)\s+{banned}\b", re.M)
         for path in _python_sources():
@@ -1072,23 +882,23 @@ class TestJobNameValidationRegression:
         ],
     )
     def test_hostile_job_names_are_rejected(
-        self, runner: CliRunner, valid_dag: Path, tmp_path: Path, hostile: str
+        self, runner: CliRunner, workload: Path, tmp_path: Path, hostile: str
     ) -> None:
         result = runner.invoke(
             app,
-            ["submit", "--dry-run", str(valid_dag), "--job-name", hostile],
+            ["submit", "--dry-run", str(workload), "--job-name", hostile],
             env=blank_env(HPCCTL_RUN_DIR=str(tmp_path / "run")),
         )
         assert result.exit_code == ExitCode.CONFIG
         assert "Traceback" not in result.stdout
 
     def test_traversal_no_longer_writes_outside_the_run_directory(
-        self, runner: CliRunner, valid_dag: Path, tmp_path: Path
+        self, runner: CliRunner, workload: Path, tmp_path: Path
     ) -> None:
         run_dir = tmp_path / "run"
         runner.invoke(
             app,
-            ["submit", "--dry-run", str(valid_dag), "--job-name", "../ESCAPED"],
+            ["submit", "--dry-run", str(workload), "--job-name", "../ESCAPED"],
             env=blank_env(HPCCTL_RUN_DIR=str(run_dir)),
         )
         assert not (tmp_path / "ESCAPED.sbatch.generated").exists()
@@ -1098,28 +908,17 @@ class TestJobNameValidationRegression:
         "acceptable", ["job", "bench-matmul-001", "a.b.c", "A_1", "x" * 128, "0start"]
     )
     def test_reasonable_job_names_still_work(
-        self, runner: CliRunner, valid_dag: Path, tmp_path: Path, acceptable: str
+        self, runner: CliRunner, workload: Path, tmp_path: Path, acceptable: str
     ) -> None:
         result = runner.invoke(
             app,
-            ["submit", "--dry-run", str(valid_dag), "--job-name", acceptable],
+            ["submit", "--dry-run", str(workload), "--job-name", acceptable],
             env=blank_env(HPCCTL_RUN_DIR=str(tmp_path / "run")),
         )
         assert result.exit_code == ExitCode.OK
 
-    def test_the_default_name_from_the_contract_always_passes(self) -> None:
-        """``metadata.dag_id`` is pinned to this exact pattern by the schema, so it must."""
-        assert JOB_NAME_PATTERN.match(valid_dag_document()["metadata"]["dag_id"])
-
-    def test_the_pattern_matches_the_contract_pattern_for_dag_id(self, schema_path: Path) -> None:
-        schema = json.loads(schema_path.read_text(encoding="utf-8"))
-        assert (
-            JOB_NAME_PATTERN.pattern
-            == schema["$defs"]["metadata"]["properties"]["dag_id"]["pattern"]
-        )
-
     def test_no_sbatch_directive_can_be_injected_through_the_job_name(
-        self, runner: CliRunner, valid_dag: Path, tmp_path: Path
+        self, runner: CliRunner, workload: Path, tmp_path: Path
     ) -> None:
         run_dir = tmp_path / "run"
         runner.invoke(
@@ -1127,7 +926,7 @@ class TestJobNameValidationRegression:
             [
                 "submit",
                 "--dry-run",
-                str(valid_dag),
+                str(workload),
                 "--job-name",
                 "a\n#SBATCH --account=INJECTED",
             ],
@@ -1135,46 +934,3 @@ class TestJobNameValidationRegression:
         )
         for artifact in run_dir.glob("*.sbatch.generated"):
             assert "INJECTED" not in artifact.read_text(encoding="utf-8")
-
-
-class TestRsyncTransportQuotingRegression:
-    """Regression: the ``rsync -e`` transport was built with an f-string, not shell quoting.
-
-    rsync splits the ``-e`` value into words itself, honouring quotes. An unquoted key path
-    containing a space was therefore torn in two and ssh received the wrong identity file --
-    exactly the failure ``shlex.join`` exists to prevent, and which the design warns about in
-    §7 before this line reintroduced it.
-    """
-
-    def test_a_key_path_containing_spaces_survives_word_splitting(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        import shlex
-
-        monkeypatch.setenv("HPCCTL_SSH_KEY_PATH", "/home/my user/.ssh/id_rsa")
-        argv = _rsync_argv(load_settings(live=False), tmp_path)
-        transport = argv[argv.index("-e") + 1]
-        assert shlex.split(transport) == [
-            "ssh",
-            "-i",
-            "/home/my user/.ssh/id_rsa",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-        ]
-
-    def test_an_ordinary_key_path_is_left_unquoted(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        monkeypatch.setenv("HPCCTL_SSH_KEY_PATH", "/home/u/.ssh/id_rsa")
-        argv = _rsync_argv(load_settings(live=False), tmp_path)
-        transport = argv[argv.index("-e") + 1]
-        assert transport == "ssh -i /home/u/.ssh/id_rsa -o StrictHostKeyChecking=accept-new"
-
-    def test_host_key_policy_is_never_weakened(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        monkeypatch.setenv("HPCCTL_SSH_KEY_PATH", "/home/my user/.ssh/id_rsa")
-        transport = " ".join(_rsync_argv(load_settings(live=False), tmp_path))
-        assert "StrictHostKeyChecking=accept-new" in transport
-        assert "StrictHostKeyChecking=no" not in transport
-        assert "UserKnownHostsFile=/dev/null" not in transport

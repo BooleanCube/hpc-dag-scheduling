@@ -11,16 +11,18 @@ from pathlib import Path
 from typing import Annotated, Final
 
 import typer
+from rich.table import Table
 
 from hpcctl import console
 from hpcctl.commands.options import DryRunOption, StrictOption, resolve_dry_run
-from hpcctl.config import REQUIRED_FOR_REMOTE, Settings, load_settings
+from hpcctl.config import REQUIRED_TO_USE, Settings, load_settings
 from hpcctl.discovery import resolve_head_node
-from hpcctl.errors import ClusterStateError, InvalidConfigError
-from hpcctl.external import require_tools, run, scp_fetch_argv
+from hpcctl.errors import ClusterStateError, ExternalCommandError, InvalidConfigError
+from hpcctl.external import TIMED_OUT, TRANSFER_LIMIT, require_tools, run
 from hpcctl.generators.sbatch import remote_results_dir
+from hpcctl.remote import SSH_FAILED, scp_from_argv
 
-JOB_ID_FORM: Final[re.Pattern[str]] = re.compile(r"^\d{1,32}$")
+JOB_ID_FORM: Final[re.Pattern[str]] = re.compile(r"[0-9]{1,32}")
 """Slurm job IDs are numeric; anything else must not reach a remote shell path."""
 
 OutDirOption = Annotated[
@@ -40,15 +42,16 @@ def result(
     Fetches three things into ``<out-dir>/<job id>/``: the Slurm stdout log, the stderr log,
     and the contents of the job's result directory on the shared filesystem. A missing piece
     is a warning rather than an error -- a healthy job may have an empty stderr -- but finding
-    nothing at all fails, because that means the job never ran or has not finished.
+    nothing at all fails, because that means the job never ran or has not finished. A lost
+    connection always fails, so a partial download never looks complete.
     """
-    if not JOB_ID_FORM.match(job_id):
+    if not JOB_ID_FORM.fullmatch(job_id):
         raise InvalidConfigError(
             f"job id must be numeric, got {job_id!r}",
             hint="Use the ID printed by 'hpcctl submit' or shown by 'hpcctl status'.",
         )
     dry_run = resolve_dry_run(dry_run)
-    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_FOR_REMOTE)
+    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_TO_USE)
     settings = resolve_head_node(settings, dry_run=dry_run)
 
     target = out_dir / job_id
@@ -68,11 +71,22 @@ def result(
     target.mkdir(parents=True, exist_ok=True)
     fetched_anything = False
     for label, argv in fetches:
-        completed = run(argv, dry_run=False, check=False)
-        if completed is not None and completed.returncode == 0:
+        completed = run(argv, check=False, limit=TRANSFER_LIMIT)
+        if completed.returncode == 0:
             fetched_anything = True
+        elif completed.returncode in (SSH_FAILED, TIMED_OUT):
+            _remove_if_empty(target)
+            raise ExternalCommandError(
+                f"the connection was lost while copying the {label} of job {job_id}",
+                returncode=completed.returncode,
+                stderr=completed.stderr.strip(),
+                hint=f"Files already in {target}/ may be incomplete. Run the command again.",
+            )
         else:
-            console.render_warning(f"no {label} found for job {job_id}")
+            reason = completed.stderr.strip()
+            console.render_warning(
+                f"no {label} found for job {job_id}" + (f": {reason}" if reason else "")
+            )
     if not fetched_anything:
         _remove_if_empty(target)
         raise ClusterStateError(
@@ -96,28 +110,16 @@ def _fetches(settings: Settings, job_id: str, target: Path) -> list[tuple[str, l
     Returns:
         ``(label, argv)`` pairs, in download order.
     """
-
-    def fetch(remote: str, *, recursive: bool = False) -> list[str]:
-        return scp_fetch_argv(
-            key_path=settings.ssh_key_path,
-            user=settings.ssh_user,
-            host=settings.head_node_host,
-            remote=remote,
-            local=str(target),
-            recursive=recursive,
-        )
-
+    logs = f"{settings.remote_dag_dir}/*-{job_id}"
+    files = f"{remote_results_dir(settings, job_id)}/*"
     return [
-        ("stdout log", fetch(f"{settings.remote_dag_dir}/*-{job_id}.out")),
-        ("stderr log", fetch(f"{settings.remote_dag_dir}/*-{job_id}.err")),
-        (
-            "engine result files",
-            fetch(f"{remote_results_dir(settings, job_id)}/*", recursive=True),
-        ),
+        ("stdout log", scp_from_argv(settings, f"{logs}.out", target)),
+        ("stderr log", scp_from_argv(settings, f"{logs}.err", target)),
+        ("engine result files", scp_from_argv(settings, files, target, recursive=True)),
     ]
 
 
-def _downloaded_table(target: Path) -> object:
+def _downloaded_table(target: Path) -> Table:
     """Build the summary table of everything now sitting in the local result directory.
 
     Args:

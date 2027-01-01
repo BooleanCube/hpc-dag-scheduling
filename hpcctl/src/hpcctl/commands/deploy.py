@@ -1,6 +1,5 @@
 """The ``deploy`` command: sync compiled engine binaries to the shared filesystem."""
 
-import shlex
 from pathlib import Path
 from typing import Annotated
 
@@ -10,14 +9,14 @@ from rich.table import Table
 from hpcctl import console
 from hpcctl.commands.options import DryRunOption, StrictOption, resolve_dry_run
 from hpcctl.config import (
-    REQUIRED_FOR_REMOTE,
-    Settings,
-    default_engine_source_dir,
+    REQUIRED_TO_USE,
+    engine_source_dir,
     load_settings,
 )
 from hpcctl.discovery import resolve_head_node
 from hpcctl.errors import InvalidConfigError
-from hpcctl.external import require_tools, run
+from hpcctl.external import TRANSFER_LIMIT, require_tools, run
+from hpcctl.remote import rsync_argv
 
 BuildDirOption = Annotated[
     Path | None,
@@ -57,7 +56,7 @@ def deploy(
     object files, and compiler probes that would waste transfer and clutter ``/shared``.
     """
     dry_run = resolve_dry_run(dry_run)
-    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_FOR_REMOTE)
+    settings = load_settings(live=not dry_run, strict=strict, required=REQUIRED_TO_USE)
     source = build_dir if build_dir is not None else settings.engine_build_dir
     bin_dir = source / "bin"
     build_argvs = None if no_build else _cmake_argvs(source)
@@ -65,7 +64,7 @@ def deploy(
     if not dry_run and build_argvs is not None:
         require_tools("cmake")
         for build_argv in build_argvs:
-            run(build_argv, dry_run=False, capture=False)
+            run(build_argv, capture=False, limit=TRANSFER_LIMIT)
 
     # A local precondition, so it is checked in dry-run too: catching "you have no engine
     # binaries" costs nothing and needs no AWS account. Checked before head-node discovery
@@ -73,8 +72,9 @@ def deploy(
     files = _verify_build_dir(source)
     settings = resolve_head_node(settings, dry_run=dry_run)
 
-    argv = _rsync_argv(settings, bin_dir)
+    # Only bin/ is replaced, so nothing else under the remote engine directory is deleted.
     target = f"{settings.remote_engine_dir}/bin"
+    argv = rsync_argv(settings, bin_dir, target)
 
     if dry_run:
         if build_argvs is not None:
@@ -93,7 +93,7 @@ def deploy(
         return
 
     require_tools("rsync", "ssh")
-    run(argv, dry_run=False, capture=False)
+    run(argv, capture=False, limit=TRANSFER_LIMIT)
     console.render_notice(f"synced {len(files)} file(s) to {target}")
 
 
@@ -113,7 +113,7 @@ def _cmake_argvs(build_tree: Path) -> list[list[str]]:
     Raises:
         InvalidConfigError: If the engine source tree cannot be found.
     """
-    source_tree = default_engine_source_dir()
+    source_tree = engine_source_dir()
     if not (source_tree / "CMakeLists.txt").is_file():
         raise InvalidConfigError(
             f"engine source tree not found at {source_tree}",
@@ -129,48 +129,6 @@ def _cmake_argvs(build_tree: Path) -> list[list[str]]:
             "-DCMAKE_BUILD_TYPE=Release",
         ],
         ["cmake", "--build", build_tree.as_posix(), "--parallel"],
-    ]
-
-
-def _rsync_argv(settings: Settings, bin_dir: Path) -> list[str]:
-    """Build the ``rsync`` command that syncs binaries to the head node.
-
-    ``StrictHostKeyChecking=accept-new`` still pins the host key after first contact, so it
-    protects against a later MITM without prompting on first connect. Never ``no``.
-
-    The ``-e`` transport is built with ``shlex.join`` rather than an f-string. rsync splits that
-    value into words itself, honouring quotes, so an unquoted key path containing a space would
-    be torn into two arguments and ssh would be handed the wrong identity file.
-
-    The destination is ``<remote_engine_dir>/bin/``, mirroring the local ``bin/`` source, so
-    the default ``HPCCTL_ENGINE_BINARY`` of ``<remote_engine_dir>/bin/engine`` keeps holding.
-    Scoping ``--delete`` to ``bin/`` also keeps it from reaping anything an operator has
-    parked elsewhere under the remote engine directory.
-
-    ``--mkpath`` because a freshly booted cluster has an empty ``/shared``: rsync creates only
-    the final path component, and the destination sits two levels below the mount (observed
-    live: ``mkdir "/shared/engine/bin" failed: No such file or directory``). Needs rsync >=
-    3.2.3 on both ends; ParallelCluster's Ubuntu 22.04 ships 3.2.7.
-
-    Args:
-        settings: Resolved settings supplying the SSH identity and remote target.
-        bin_dir: Local directory of compiled binaries (the build tree's ``bin/``).
-
-    Returns:
-        The ``rsync`` argument vector.
-    """
-    ssh_transport = shlex.join(
-        ["ssh", "-i", settings.ssh_key_path, "-o", "StrictHostKeyChecking=accept-new"]
-    )
-    return [
-        "rsync",
-        "-avz",
-        "--delete",
-        "--mkpath",
-        "-e",
-        ssh_transport,
-        f"{bin_dir.as_posix().rstrip('/')}/",
-        f"{settings.ssh_user}@{settings.head_node_host}:{settings.remote_engine_dir}/bin/",
     ]
 
 

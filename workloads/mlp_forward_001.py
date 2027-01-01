@@ -1,0 +1,34 @@
+"""mlp-forward-001 — a four-layer MLP inference pass (batch 256, 784-512-256-64-10).
+
+Size class: medium graph (54 nodes), realistic ML tensor shapes ((256,784) input, 1.5 MiB).
+
+What it measures: the layer-pipeline pattern that dominates real inference workloads. Layers are
+strictly sequential (each matmul consumes the previous activation), but *within* a layer the sin()
+activation expands into an 11-node Maclaurin subgraph of elementwise ops, up to 3 of which can run
+at once. So the parallelism profile oscillates: 1 (matmul) → 3 (activation) → 1 — a scheduler must
+repeatedly fan work out and gather it back without letting the activation cloud drift away from the
+tensor it feeds. Biases are init tensors of the activation shape (the wire format has no
+broadcasting, exactly like a fused/pre-tiled runtime would see it).
+
+Suggested: -n 1, 2, 4 (limited scaling is EXPECTED; measure where it saturates).
+"""
+
+from frontend import Graph, Node, emit, init, maclaurin
+
+BATCH = 256
+LAYERS = [784, 512, 256, 64, 10]
+
+x: Node = init((BATCH, LAYERS[0]), seed=7000, distribution="normal", name="batch_input")
+for layer, (fan_in, fan_out) in enumerate(zip(LAYERS, LAYERS[1:], strict=False)):
+    weights = init((fan_in, fan_out), seed=7100 + layer, distribution="normal")
+    bias = init((BATCH, fan_out), seed=7200 + layer, distribution="uniform")
+    pre = ((x @ weights) * (1.0 / fan_in)) + bias
+    x = maclaurin("sin", pre, terms=4) if fan_out != LAYERS[-1] else pre
+
+emit(
+    Graph(
+        [x],
+        dag_id="mlp-forward-001",
+        description="4-layer MLP forward pass; alternating matmuls and activation subgraphs",
+    )
+)

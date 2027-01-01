@@ -12,6 +12,7 @@ invisible to the entire test suite.
 
 import functools
 from collections.abc import Callable
+from importlib import metadata
 from typing import Annotated, Any
 
 import typer
@@ -23,7 +24,7 @@ from hpcctl.commands.destroy import destroy
 from hpcctl.commands.result import result
 from hpcctl.commands.status import status
 from hpcctl.commands.submit import submit
-from hpcctl.errors import DagValidationError, ExternalCommandError, HpcctlError
+from hpcctl.errors import ExternalCommandError, HpcctlError
 
 app = typer.Typer(
     name="hpcctl",
@@ -62,12 +63,7 @@ def handled[F: Callable[..., None]](command: F) -> F:
                 # The command's own diagnostic is usually the actionable part -- pcluster's
                 # validation errors, sbatch's rejection reason. Hiding it sends the operator
                 # off to re-run the command by hand just to see why it failed.
-                console.err().print(err.stderr)
-            if isinstance(err, DagValidationError) and err.problems:
-                table = console.new_table("schema violations", "path", "problem")
-                for pointer, message in err.problems:
-                    table.add_row(pointer or "/", message)
-                console.err().print(table)
+                console.err().print(err.stderr, markup=False)
             raise typer.Exit(int(err.code)) from err
 
     return wrapper  # type: ignore[return-value]
@@ -78,9 +74,6 @@ def root(
     no_color: Annotated[
         bool, typer.Option("--no-color", help="Disable colour and styling in all output.")
     ] = False,
-    verbose: Annotated[
-        bool, typer.Option("--verbose", "-v", help="Print additional diagnostic detail.")
-    ] = False,
 ) -> None:
     """Manage AWS ParallelCluster lifecycles for the HPC DAG scheduling baseline.
 
@@ -88,16 +81,12 @@ def root(
     commands for free. Setting ``HPCCTL_DRY_RUN`` refuses execution globally.
     """
     console.configure(no_color=no_color)
-    if verbose:
-        console.render_notice("verbose mode enabled")
 
 
 @app.command()
 def version() -> None:
     """Print the installed hpcctl version."""
-    from importlib.metadata import version as _version
-
-    typer.echo(_version("hpcctl"))
+    typer.echo(metadata.version("hpcctl"))
 
 
 app.command()(handled(boot))

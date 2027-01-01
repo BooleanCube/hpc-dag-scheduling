@@ -21,7 +21,7 @@ the contract below, the build layout, and every `hpcctl` default stay valid.
   on the shared filesystem (`/shared/dags/results/<job id>/`). Write timings and telemetry as
   files in cwd — never construct result paths — and `hpcctl result <job id>` downloads them.
 - **Binary lands at `build/bin/engine`** (CMake's `RUNTIME_OUTPUT_DIRECTORY`); `hpcctl deploy`
-  rsyncs `engine/build/` to `/shared/engine/`, and `submit` executes
+  rsyncs `engine/build/bin/` to `/shared/engine/bin/`, and `submit` executes
   `/shared/engine/bin/engine`.
 - **Exit non-zero on failure** (the stand-in uses 2 for a missing `--dag`, 3 for an unreadable
   file, via `MPI_Abort`).
@@ -29,14 +29,44 @@ the contract below, the build layout, and every `hpcctl` default stay valid.
 ## What the engine must NOT do
 
 Logical DAG validation. Shapes, ranks, acyclicity, and initialisation are fully checked by
-`/vmath` at build time and again by `hpcctl submit` against the schema — a DAG with a logic
-error never reaches the engine, by project contract. The engine owns only **runtime physics**:
+`/frontend` at build time. `hpcctl submit` accepts only workload scripts and passes on what
+`/frontend` wrote, so no unchecked DAG reaches the cluster. A DAG built with `/frontend` never has a
+logic error, by project contract. The engine owns only **runtime physics**:
 
 - out of memory, MPI deadlocks and communication failures,
 - schema *parsing* failures (malformed or version-mismatched JSON),
-- Slurm preemption, NaN/Inf anomalies.
+- Slurm preemption, NaN/Inf anomalies, and the data-dependent failures listed under
+  [Kernels to implement](#kernels-to-implement).
 
-If the engine ever hits a logical error, that is a bug in `/vmath`, not here.
+If the engine ever hits a logical error, that is a bug in `/frontend`, not here.
+
+## Kernels to implement
+
+The schema's `op` enum is the authoritative list, and each op's description there is normative.
+`add`, `multiply`, `scale`, `mod`, `dot_product` and `cross_product` mean what their names say; `mod`
+is never negative. The others need more care:
+
+| Op | Inputs and fields | Exact semantics |
+| -- | ----------------- | --------------- |
+| `init` | `seed`, `shape`, `distribution` | Generate the values here; none are transported. `uniform` is on [0, 1), `normal` has mean 0 and variance 1, `eye` is the identity matrix. `zeros`, `ones` and `eye` carry a seed but ignore it. The same seed and shape must give the same values on any number of ranks |
+| `transpose` | `[a]`, rank 2 | Element `(i, j)` of the result is element `(j, i)` of `a` |
+| `divide` | `[a, b]`, same shape | Elementwise `a / b` |
+| `sqrt` | `[a]` | Elementwise square root |
+| `cholesky` | `[a]`, square rank 2 | Lower-triangular `L` with `a = L Lᵀ`. Read only the lower triangle of `a`. **Set the strict upper triangle of the result to zero**: LAPACK `potrf` leaves old values there |
+| `solve_triangular` | `[L, b]`, `transpose` | Solve `L x = b`, or `Lᵀ x = b` when `transpose` is true. `L` is lower-triangular in both cases, and only its lower triangle may be read. `b` is `(n)` or `(n, m)` |
+| `slice` | `[a]`, `axis`, `start`, `stop` | Indices `start` to `stop - 1` along `axis`; every other axis whole |
+| `concat` | two or more, `axis` | Join along `axis` in `inputs` order. The same node may appear twice |
+| `sort` | `[a]`, `axis` | Ascending, each line along `axis` independently |
+| `pct_rank` | `[a]`, `axis` | 0-based position in an ascending sort along `axis`, divided by `length - 1`. **Equal elements share the average of their positions**: `[1, 5, 5]` gives `[0, 0.75, 0.75]`. Results lie in `[0, 1]` |
+
+Arrays are described in row-major index order, as in NumPy; LAPACK and BLAS default to
+column-major.
+
+Three failures depend on the data, so the builder cannot rule them out. Report them as runtime
+anomalies, like NaN or infinity: a matrix that is **not positive-definite**, a **zero divisor**
+(including a zero on the diagonal of `L`), and a **negative square root**.
+
+`workloads/tiny_allops_001.py` and `workloads/tiny_allops_002.py` together use every op.
 
 ## Writing the MPI application
 
@@ -62,7 +92,8 @@ mismatch between compile time and launch time — keep some equivalent marker.
 ```bash
 bash ../hpcctl/src/hpcctl/bootstrap/install_engine_deps.sh   # same script cluster nodes run
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
-mpirun -np 4 ./build/bin/engine --dag ../hpcctl/examples/bench-matmul-001.example.json
+uv run python ../workloads/tiny_allops_001.py > /tmp/tiny.json
+mpirun -np 4 ./build/bin/engine --dag /tmp/tiny.json
 # expect: ENGINE_OK ranks=4 ...
 ```
 

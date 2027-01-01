@@ -42,12 +42,12 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> Settings:
     return load_settings(live=False)
 
 
-def parsed(settings: Settings, *, url: str | None = BOOTSTRAP_URL) -> dict[str, Any]:
+def parsed(settings: Settings, *, url: str = BOOTSTRAP_URL) -> dict[str, Any]:
     """Render the config and parse it back as YAML.
 
     Args:
         settings: Settings to render from.
-        url: Bootstrap URL to embed, or ``None`` to omit the hook.
+        url: Bootstrap URL to embed.
 
     Returns:
         The parsed configuration document.
@@ -82,7 +82,7 @@ class TestStructuralAssertions:
         assert parsed(configured)["Region"] == "us-east-1"
 
     def test_2_image_os(self, configured: Settings) -> None:
-        assert parsed(configured)["Image"]["Os"] == "ubuntu2204"
+        assert parsed(configured)["Image"]["Os"] == "ubuntu2404"
 
     def test_3_head_node_key_name(self, configured: Settings) -> None:
         assert parsed(configured)["HeadNode"]["Ssh"]["KeyName"] == "my-keypair"
@@ -162,21 +162,8 @@ class TestEnvironmentIsHonoured:
         assert document["SharedStorage"][0]["EbsSettings"]["Size"] == 200
 
     def test_os_is_configurable(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("HPCCTL_OS", "ubuntu2404")
-        assert parsed(load_settings(live=False))["Image"]["Os"] == "ubuntu2404"
-
-
-class TestWithoutBootstrap:
-    def test_hook_and_grant_are_both_omitted(self, configured: Settings) -> None:
-        document = parsed(configured, url=None)
-        assert "CustomActions" not in document["HeadNode"]
-        assert "Iam" not in document["HeadNode"]
-        assert "CustomActions" not in document["Scheduling"]["SlurmQueues"][0]
-
-    def test_config_is_still_structurally_complete(self, configured: Settings) -> None:
-        document = parsed(configured, url=None)
-        assert document["Scheduling"]["Scheduler"] == "slurm"
-        assert document["SharedStorage"][0]["MountDir"] == "/shared"
+        monkeypatch.setenv("HPCCTL_OS", "ubuntu2204")
+        assert parsed(load_settings(live=False))["Image"]["Os"] == "ubuntu2204"
 
 
 class TestRenderingOptions:
