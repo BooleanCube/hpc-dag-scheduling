@@ -66,25 +66,6 @@ class InvalidConfigError(HpcctlError):
     code = ExitCode.CONFIG
 
 
-class DagValidationError(HpcctlError):
-    """A DAG file was malformed or did not conform to the serialization contract."""
-
-    code = ExitCode.DAG_INVALID
-
-    def __init__(
-        self, message: str, *, problems: Sequence[tuple[str, str]] = (), hint: str | None = None
-    ) -> None:
-        """Report a validation failure with every schema error it found.
-
-        Args:
-            message: Summary of the failure.
-            problems: ``(json_pointer, message)`` pairs, one per schema violation.
-            hint: Optional remediation hint.
-        """
-        super().__init__(message, hint=hint)
-        self.problems = tuple(problems)
-
-
 class ToolMissingError(HpcctlError):
     """An external tool required for live execution is not on PATH."""
 
@@ -110,6 +91,12 @@ class ExternalCommandError(HpcctlError):
         super().__init__(message, hint=hint)
         self.returncode = returncode
         self.stderr = stderr
+
+
+class WorkloadError(ExternalCommandError):
+    """A workload script failed, or finished without writing a DAG."""
+
+    code = ExitCode.WORKLOAD_FAILED
 
 
 class AbortedError(HpcctlError):

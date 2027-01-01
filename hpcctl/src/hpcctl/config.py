@@ -114,15 +114,6 @@ def _in_repository(path: str) -> Path:
     return Path(path)
 
 
-def default_schema_path() -> Path:
-    """Return the location of the DAG schema.
-
-    Returns:
-        ``shared/dag_schema.json`` in the repository.
-    """
-    return _in_repository("shared/dag_schema.json")
-
-
 def engine_source_dir() -> Path:
     """Return the engine's CMake source tree.
 
@@ -168,7 +159,6 @@ class Settings:
         slurm_bin: Directory holding sbatch/squeue on the head node. Needed because the
             non-interactive shells ``ssh <host> <command>`` spawns never source the profile
             that puts Slurm on PATH.
-        schema_path: Path to the DAG serialization contract.
         run_dir: Directory generated artifacts are written to.
         missing: Names of required variables that were unset and replaced with placeholders.
             Non-empty only in dry-run; live resolution raises instead.
@@ -200,7 +190,6 @@ class Settings:
     nodes: int
     time_limit: str
     slurm_bin: str
-    schema_path: Path
     run_dir: Path
     missing: tuple[str, ...]
 
@@ -387,7 +376,6 @@ def load_settings(
             "HPCCTL_TIME_LIMIT", _env("HPCCTL_TIME_LIMIT", "00:30:00"), TIME_LIMIT_PATTERN
         ),
         slurm_bin=_remote_path("HPCCTL_SLURM_BIN", "/opt/slurm/bin"),
-        schema_path=Path(_env("HPCCTL_SCHEMA_PATH", str(default_schema_path()))),
         run_dir=Path(_env("HPCCTL_RUN_DIR", "./.hpcctl-run")),
         missing=tuple(missing),
     )

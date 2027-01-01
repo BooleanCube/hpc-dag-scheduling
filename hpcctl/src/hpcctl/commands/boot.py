@@ -11,7 +11,7 @@ from hpcctl.commands.options import (
 )
 from hpcctl.config import REQUIRED_TO_CREATE, load_settings
 from hpcctl.discovery import expect_discovery
-from hpcctl.external import require_tools, run
+from hpcctl.external import TRANSFER_LIMIT, require_tools, run
 from hpcctl.generators.bootstrap import (
     bootstrap_digest,
     bootstrap_s3_url,
@@ -62,7 +62,7 @@ def boot(
     console.render_notice(f"publishing bootstrap script to {url}")
     run(upload)
     console.render_notice(f"creating cluster {settings.cluster_name!r} in {settings.region}")
-    completed = run(create)
+    completed = run(create, limit=TRANSFER_LIMIT)
     if completed.stdout:
         console.out().print(completed.stdout.strip(), markup=False)
     console.render_notice("cluster creation is asynchronous; poll it with 'hpcctl status'")

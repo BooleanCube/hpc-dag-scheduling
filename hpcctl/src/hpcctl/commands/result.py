@@ -18,7 +18,7 @@ from hpcctl.commands.options import DryRunOption, StrictOption, resolve_dry_run
 from hpcctl.config import REQUIRED_TO_USE, Settings, load_settings
 from hpcctl.discovery import resolve_head_node
 from hpcctl.errors import ClusterStateError, ExternalCommandError, InvalidConfigError
-from hpcctl.external import require_tools, run
+from hpcctl.external import TIMED_OUT, TRANSFER_LIMIT, require_tools, run
 from hpcctl.generators.sbatch import remote_results_dir
 from hpcctl.remote import SSH_FAILED, scp_from_argv
 
@@ -71,13 +71,13 @@ def result(
     target.mkdir(parents=True, exist_ok=True)
     fetched_anything = False
     for label, argv in fetches:
-        completed = run(argv, check=False)
+        completed = run(argv, check=False, limit=TRANSFER_LIMIT)
         if completed.returncode == 0:
             fetched_anything = True
-        elif completed.returncode == SSH_FAILED:
+        elif completed.returncode in (SSH_FAILED, TIMED_OUT):
             _remove_if_empty(target)
             raise ExternalCommandError(
-                f"the connection failed while copying the {label} of job {job_id}",
+                f"the connection was lost while copying the {label} of job {job_id}",
                 returncode=completed.returncode,
                 stderr=completed.stderr.strip(),
                 hint=f"Files already in {target}/ may be incomplete. Run the command again.",

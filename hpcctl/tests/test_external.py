@@ -9,16 +9,15 @@ import ast
 import os
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
+from hpcctl import external
 from hpcctl.console import format_command
 from hpcctl.errors import ExternalCommandError, ToolMissingError
-from hpcctl.external import (
-    require_tools,
-    run,
-)
+from hpcctl.external import TIMED_OUT, require_tools, run
 
 
 @pytest.fixture
@@ -161,3 +160,37 @@ class TestQuoting:
 
     def test_simple_commands_are_left_unquoted(self) -> None:
         assert format_command(["ls", "-la"]) == "ls -la"
+
+
+class TestTimeLimit:
+    def test_a_command_that_hangs_is_stopped(self) -> None:
+        began = time.monotonic()
+        with pytest.raises(ExternalCommandError, match="did not finish within") as excinfo:
+            run(["sleep", "60"], limit=0.2)
+        assert excinfo.value.returncode == TIMED_OUT
+        assert time.monotonic() - began < 10
+
+    def test_what_it_printed_before_is_kept(self, fake_bin: Path) -> None:
+        """A job ID printed just before the connection hangs must not be lost."""
+        install(fake_bin, "hanging", "echo 'Submitted batch job 9'; exec sleep 60")
+        completed = run(["hanging"], check=False, limit=0.5)
+        assert completed.returncode == TIMED_OUT
+        assert "batch job 9" in completed.stdout
+
+    def test_one_that_ignores_the_request_is_killed(
+        self, fake_bin: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(external, "_GRACE", 0.2)
+        install(fake_bin, "stubborn", "trap '' TERM; echo started; while :; do sleep 0.1; done")
+        completed = run(["stubborn"], check=False, limit=0.5)
+        assert completed.returncode == TIMED_OUT
+        assert completed.stdout == "started\n"
+
+    def test_time_asleep_counts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """After an hour of sleep the clock jumps, and only the real clock shows it."""
+        clock = iter([0.0])
+        monkeypatch.setattr(external, "_POLL", 0.1)
+        monkeypatch.setattr(time, "time", lambda: next(clock, 3600.0))
+        began = time.monotonic()
+        assert run(["sleep", "60"], check=False, limit=300).returncode == TIMED_OUT
+        assert time.monotonic() - began < 10

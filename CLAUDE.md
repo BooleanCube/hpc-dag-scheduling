@@ -36,7 +36,7 @@ uv run python workloads/tiny_allops_001.py                # print one DAG as JSO
 uv run hpcctl submit workloads/tiny_allops_001.py --validate-only    # full local check, free
 ```
 
-Run both test suites after any change to `shared/`, because both sides read the schema.
+Run the `frontend` tests after any change to `shared/`. They check everything the package writes against the schema.
 
 **`hpcctl` spends real money.** `boot`, `deploy`, `submit` and `destroy` execute by default. Without explicit permission, use only `--validate-only` or `--dry-run`. `HPCCTL_DRY_RUN=1` forces dry-run everywhere.
 
@@ -51,7 +51,7 @@ If the engine hits a logic error, that is a `frontend` bug.
 | `ShapeMismatchError` | Dimensions do not line up |
 | `DimensionalityError` | Wrong number of dimensions, such as a cross product of matrices |
 | `UninitializedNodeError` | An input node with a missing or invalid seed or shape |
-| `CyclicDependencyError` | The graph has a cycle. The only check that waits until serialization |
+| `CyclicDependencyError` | The graph has a cycle. Like duplicate node names, this is only found at serialization |
 | `ValueError`, `TypeError`, `ZeroDivisionError` | Bad arguments rather than bad math |
 
 ## How `frontend` behaves
@@ -59,7 +59,7 @@ If the engine hits a logic error, that is a `frontend` bug.
 - **Lazy math, immediate checks.** `a + b` computes nothing, but a bad shape fails on that line.
 - **Nodes do not belong to a graph.** `Graph([outputs], dag_id=...)` walks back from the outputs and drops anything unused.
 - **Primitives and composites.** A primitive is one node and one C++ kernel. A composite is a Python function that expands into primitives and costs no C++ work. **Prefer composites.**
-- **Operators for arithmetic, `x[2:5]` for slices, `.T`, and functions for everything else.** `frontend/README.md` lists every function with its exact node count. Numbers work with every operator, but `a + 2` is 3 nodes and `a * 2` is 1.
+- **Operators for arithmetic, `x[2:5]` for slices, `.T`, and functions for everything else.** `frontend/README.md` lists every function with its exact node count. Numbers work with `+`, `-`, `*` and `/`, and on the right of `%`. Powers are whole numbers from 0: `x ** 3`. `a + 2` is 3 nodes and `a * 2` is 1.
 - **No broadcasting.** Shapes must match exactly. To spread a column `w` of shape `(N, 1)` across `K` columns, use `expand(w, K, axis=1)`.
 - **Inputs are seeds, not data.** `init(shape, seed=...)` is an operation that the engine runs. `zeros`, `ones`, `eye` and `constant` need no seed. Random inputs in one workload must use different seeds, or their data is identical.
 - **Output is deterministic.** Use `include_timestamp=False` for byte-stable JSON.
@@ -68,7 +68,7 @@ If the engine hits a logic error, that is a `frontend` bug.
 
 ## Changing things
 
-**Add a composite:** write it in the matching module of `frontend/src/frontend/composites/`, decorate it with `@composite`, and state its exact node count in the docstring. Export it, add it to `CATALOGUE` in `frontend/tests/test_composites.py` and to the tables in `frontend/README.md`, and test its result against NumPy. Tests fail until all of these are done.
+**Add a composite:** write it in the matching module of `frontend/src/frontend/composites/`, decorate it with `@composite`, and state its exact node count in the docstring. Export it, add it to `CATALOGUE` in `frontend/tests/test_composites.py` and to the tables in `frontend/README.md`, and test its result against NumPy. Tests check the count in `CATALOGUE`, but not the ones in the docstring and README, nor that a NumPy comparison exists.
 
 **Add a primitive:** first confirm that no composite can do the job, since each one costs a C++ kernel. Then update all of these together:
 
@@ -79,7 +79,7 @@ If the engine hits a logic error, that is a `frontend` bug.
 
 **Add a workload:**
 
-- Name it `workloads/<name>_NNN.py`, with `dag_id` equal to the filename using hyphens.
+- Name it `workloads/<name>_NNN.py`, with `dag_id` equal to the filename using hyphens, and give its `Graph` a `description`.
 - End with one `emit(...)` call. `hpcctl` passes the output path as `sys.argv[1]`, so **scripts cannot take their own arguments**. Make a new numbered file for a new size.
 - The docstring says what it measures and suggests `-n` values.
 - Add it to the catalog in `workloads/README.md`. Every script in the folder is tested automatically.
@@ -92,7 +92,7 @@ If the engine hits a logic error, that is a `frontend` bug.
 - `ruff` and `mypy --strict` must pass. Lines are at most 100 characters.
 - Every function has a Google-style docstring with types. Test functions are exempt.
 - Test with `pytest` and keep coverage high.
-- `hpcctl` must never import `frontend`. It validates the JSON, not the builder. Tests enforce this.
+- `hpcctl` must never import `frontend`. It runs workload scripts and never looks inside a DAG: checking it is entirely `frontend`'s job. Tests enforce the import rule.
 - Commands that touch AWS must support `--dry-run`.
 - Never weaken a check or a test just to make something pass.
 

@@ -104,6 +104,6 @@ build small versions and compare them with independent NumPy calculations.
 
 ## Conformance
 
-`frontend/tests/test_workloads.py` compiles every script exactly the way `hpcctl submit` does and
-validates the output against [`/shared/dag_schema.json`](../shared/dag_schema.json); it also
+`frontend/tests/test_workloads.py` compiles every script the way `hpcctl submit` does and validates
+the output against [`/shared/dag_schema.json`](../shared/dag_schema.json); it also
 pins the suite at ≥ 20 workloads and the `dag_id`-matches-filename convention.

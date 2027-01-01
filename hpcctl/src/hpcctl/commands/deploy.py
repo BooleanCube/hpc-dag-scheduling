@@ -15,7 +15,7 @@ from hpcctl.config import (
 )
 from hpcctl.discovery import resolve_head_node
 from hpcctl.errors import InvalidConfigError
-from hpcctl.external import require_tools, run
+from hpcctl.external import TRANSFER_LIMIT, require_tools, run
 from hpcctl.remote import rsync_argv
 
 BuildDirOption = Annotated[
@@ -64,7 +64,7 @@ def deploy(
     if not dry_run and build_argvs is not None:
         require_tools("cmake")
         for build_argv in build_argvs:
-            run(build_argv, capture=False)
+            run(build_argv, capture=False, limit=TRANSFER_LIMIT)
 
     # A local precondition, so it is checked in dry-run too: catching "you have no engine
     # binaries" costs nothing and needs no AWS account. Checked before head-node discovery
@@ -93,7 +93,7 @@ def deploy(
         return
 
     require_tools("rsync", "ssh")
-    run(argv, capture=False)
+    run(argv, capture=False, limit=TRANSFER_LIMIT)
     console.render_notice(f"synced {len(files)} file(s) to {target}")
 
 

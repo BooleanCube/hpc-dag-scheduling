@@ -6,7 +6,6 @@ style preference.
 """
 
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -53,11 +52,12 @@ class TestSyntax:
         )
         assert result.returncode == 0, result.stderr
 
-    @pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shellcheck not installed")
     def test_passes_shellcheck(self) -> None:
-        """Optional: shellcheck is absent on the dev VM, so its absence never fails the suite."""
         result = subprocess.run(
-            ["shellcheck", str(bootstrap_path())], capture_output=True, text=True, check=False
+            ["shellcheck", "--severity=warning", str(bootstrap_path())],
+            capture_output=True,
+            text=True,
+            check=False,
         )
         assert result.returncode == 0, result.stdout
 

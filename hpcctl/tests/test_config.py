@@ -87,9 +87,6 @@ class TestDefaults:
     def test_ssh_key_path_is_expanded(self) -> None:
         assert "~" not in load_settings(live=False).ssh_key_path
 
-    def test_schema_path_resolves_to_the_repository_contract(self) -> None:
-        assert load_settings(live=False).schema_path.name == "dag_schema.json"
-
     def test_empty_string_is_treated_as_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("HPCCTL_QUEUE_NAME", "   ")
         assert load_settings(live=False).queue_name == "compute"

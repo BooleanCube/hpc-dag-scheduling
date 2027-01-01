@@ -8,7 +8,6 @@ chdir keeps generated artifacts inside ``tmp_path`` instead of polluting the rep
 No test in this suite may require network, credentials, ``pcluster``, or ``aws``.
 """
 
-import json
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
@@ -44,7 +43,6 @@ HPCCTL_VARS: tuple[str, ...] = (
     "HPCCTL_NODES",
     "HPCCTL_TIME_LIMIT",
     "HPCCTL_SLURM_BIN",
-    "HPCCTL_SCHEMA_PATH",
     "HPCCTL_RUN_DIR",
     "HPCCTL_DRY_RUN",
 )
@@ -154,91 +152,22 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-def schema_path() -> Path:
-    """Return the path to the repository's DAG contract.
+def workload(tmp_path: Path) -> Path:
+    """Write a workload script that honours the contract of ``frontend.emit``.
 
-    Returns:
-        The location of ``shared/dag_schema.json``.
-    """
-    return Path(__file__).resolve().parents[2] / "shared" / "dag_schema.json"
-
-
-def valid_dag_document() -> dict[str, Any]:
-    """Build a DAG document that conforms to the contract.
-
-    Written by hand rather than generated with the ``frontend`` package: ``hpcctl`` validates the
-    contract, not the builder, and must not import ``frontend``.
-
-    Returns:
-        A valid five-node DAG document.
-    """
-    return {
-        "metadata": {
-            "schema_version": "1.3.0",
-            "dag_id": "bench-matmul-001",
-            "ordering": "topological",
-            "created_at": "2026-08-16T12:00:00Z",
-            "generator": "frontend-builder 0.1.0",
-        },
-        "nodes": [
-            {
-                "id": "lhs",
-                "op": "init",
-                "output_shape": [64, 32],
-                "dtype": "float64",
-                "seed": 42,
-                "shape": [64, 32],
-                "distribution": "normal",
-            },
-            {
-                "id": "init_1",
-                "op": "init",
-                "output_shape": [32, 16],
-                "dtype": "float64",
-                "seed": 43,
-                "shape": [32, 16],
-                "distribution": "uniform",
-            },
-            {
-                "id": "dot_product_2",
-                "op": "dot_product",
-                "output_shape": [64, 16],
-                "dtype": "float64",
-                "inputs": ["lhs", "init_1"],
-                "hints": {"est_flops": 65536.0},
-            },
-            {
-                "id": "scale_3",
-                "op": "scale",
-                "output_shape": [64, 16],
-                "dtype": "float64",
-                "inputs": ["dot_product_2"],
-                "factor": 0.5,
-            },
-            {
-                "id": "add_4",
-                "op": "add",
-                "output_shape": [64, 16],
-                "dtype": "float64",
-                "inputs": ["scale_3", "scale_3"],
-            },
-        ],
-        "outputs": ["add_4"],
-    }
-
-
-@pytest.fixture
-def valid_dag(tmp_path: Path) -> Path:
-    """Write a conforming DAG document to disk.
+    What it writes is not a DAG: ``hpcctl`` never looks inside the file, and must not import
+    ``frontend``.
 
     Args:
         tmp_path: Per-test scratch directory.
 
     Returns:
-        Path to the written DAG file.
+        Path to the script.
     """
-    path = tmp_path / "bench-matmul-001.json"
-    path.write_text(json.dumps(valid_dag_document(), indent=2), encoding="utf-8")
+    path = tmp_path / "bench_matmul_001.py"
+    path.write_text(
+        "import pathlib, sys\npathlib.Path(sys.argv[1]).write_text('a DAG')\n", encoding="utf-8"
+    )
     return path
 
 

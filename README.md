@@ -591,6 +591,7 @@ key files, and JSON and YAML configuration, except for the shared file format, C
 | `Permission denied (publickey)` | The SSH key does not match the cluster's key pair | Check `HPCCTL_KEY_NAME` and `HPCCTL_SSH_KEY_PATH`, or [request access](#212-sharing-a-cluster-optional) |
 | `UNPROTECTED PRIVATE KEY FILE` | Key file permissions are too open | `chmod 400` the `.pem` file |
 | Job pending for more than 10 minutes | Insufficient vCPU quota or zone capacity | Check the [quota](#29-check-the-vcpu-quota), use fewer machines, or try another subnet |
+| A command hangs, or stops at its time limit | The connection dropped, or the computer went to sleep | Keep the computer awake. Run `uv run hpcctl status` first: the job may already be queued |
 | `GLIBC_... not found` in the job log | The engine was built on a newer system than the cluster | Build on Ubuntu 24.04 |
 
 ## License

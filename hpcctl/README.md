@@ -18,8 +18,8 @@ dry-run globally (set it whenever you're not deliberately spending).
 ```
 
 Everything runs from the repository root (or any subdirectory — the repo is a uv
-workspace, and hpcctl locates the engine and the DAG contract from the repo itself, never
-from your working directory):
+workspace, and hpcctl locates the engine from the repo itself, never from your working
+directory):
 
 ```bash
 set -a && . hpcctl/.env && set +a              # once per shell 
@@ -37,10 +37,18 @@ every time, so a rebooted cluster (fresh IP) just works. The first job after `bo
 ~5 minutes for compute nodes to cold-start; warm jobs run in seconds. Poll anything with
 `uv run hpcctl status` (`--no-queue` to skip SSH).
 
-**Submitting:** `submit` takes a Python workload script (it runs the script with an output
-path as `argv[1]` — the `frontend.emit` convention — then validates and ships the document)
-or an already-serialized DAG JSON. The benchmark suite lives in
-[`/workloads`](../workloads/README.md).
+**Submitting:** `submit` takes a Python workload script. It runs the script with an output path as
+`argv[1]` (the `frontend.emit` convention) and ships what the script writes. `/frontend` checks the
+DAG while the script builds it, so a mistake stops here, with exit code 4. Ready-made JSON is
+refused, because nothing would have checked it. The job is named after the script unless you pass
+`--job-name`. The benchmark suite lives in [`/workloads`](../workloads/README.md).
+
+**Nothing hangs for ever:** every command hpcctl starts has a time limit. Each step of `submit` gets
+5 minutes, and there are at most six, so a submission ends within half an hour even in the worst
+case; it normally takes seconds. Downloads, builds and cluster creation requests get 30 minutes. A
+dead connection is noticed within about a minute. Time that your computer spends asleep counts, but
+nothing can run until it wakes, so **keep it awake while a command runs**. Once a job is queued your
+computer no longer matters, and Slurm stops the job itself after `HPCCTL_TIME_LIMIT` (30 minutes).
 
 **Job geometry:** `-n N` = N compute instances running **N+1 MPI ranks** — cyclic placement
 gives every instance one worker and wraps the scheduler (the highest rank, by engine
@@ -90,9 +98,8 @@ How the module works, and the decisions that keep it safe to operate:
   API call, listing every missing variable at once. This is what makes the whole CLI testable
   without an account — the suite never touches AWS and actively hides real `pcluster`/`aws`
   installs from itself.
-- **hpcctl validates the contract, not the builder.** `submit` checks DAGs against
-  `/shared/dag_schema.json` with `jsonschema` — exactly what the engine reads — and never
-  imports `/frontend`. Workload scripts are compiled in a **subprocess** for the same reason;
+- **Checking DAGs is not hpcctl's job.** `/frontend` does it, and hpcctl never looks inside the
+  file or imports the package. Workload scripts are compiled in a **subprocess** for that reason;
   it is the one external command a dry-run runs (local, free, and required for the
   preview), and never an AWS-touching tool.
 - **The bootstrap script is content-addressed in S3** (SHA-256 in the key), so which script a
@@ -105,7 +112,7 @@ How the module works, and the decisions that keep it safe to operate:
 - **Byte-exact output on demand:** `--raw` bypasses the rich renderer (which reflows long
   lines) so `boot --raw | …` yields exact artifact bytes.
 - **Exit codes are a stable contract:** 0 ok · 1 internal bug · 2 usage · 3 config ·
-  4 invalid DAG · 5 missing tool · 6 external command failed · 7 aborted confirmation ·
+  4 workload script failed · 5 missing tool · 6 external command failed · 7 aborted confirmation ·
   8 cluster absent/failed.
 
 ## Development

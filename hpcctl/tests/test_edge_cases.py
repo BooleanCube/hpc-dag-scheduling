@@ -12,11 +12,9 @@ from conftest import blank_env
 from typer.testing import CliRunner
 
 from hpcctl import cli, console
-from hpcctl.commands.submit import _default_job_name
-from hpcctl.config import Settings, default_schema_path, load_settings
+from hpcctl.config import Settings, load_settings
 from hpcctl.errors import HpcctlError, InvalidConfigError
 from hpcctl.exit_codes import ExitCode
-from hpcctl.validation import schema_version
 
 
 class TestErrorHandler:
@@ -112,24 +110,6 @@ class TestConsoleNoOps:
         assert "try this" in captured.get()
 
 
-class TestJobNameFallback:
-    def test_dag_id_is_preferred(self, tmp_path: Path) -> None:
-        document: dict[str, object] = {"metadata": {"dag_id": "from-metadata"}}
-        assert _default_job_name(document, tmp_path / "from-file.json") == "from-metadata"
-
-    def test_falls_back_to_the_file_stem(self, tmp_path: Path) -> None:
-        """Defensive: the schema requires dag_id, so this only fires on a hand-edited file."""
-        assert _default_job_name({}, tmp_path / "from-file.json") == "from-file"
-
-    def test_non_string_dag_id_falls_back(self, tmp_path: Path) -> None:
-        document: dict[str, object] = {"metadata": {"dag_id": 42}}
-        assert _default_job_name(document, tmp_path / "from-file.json") == "from-file"
-
-    def test_empty_dag_id_falls_back(self, tmp_path: Path) -> None:
-        document: dict[str, object] = {"metadata": {"dag_id": ""}}
-        assert _default_job_name(document, tmp_path / "from-file.json") == "from-file"
-
-
 class TestDeployPreconditions:
     def test_build_path_that_is_a_file_is_rejected(self, runner: CliRunner, tmp_path: Path) -> None:
         not_a_dir = tmp_path / "engine"
@@ -178,22 +158,6 @@ class TestDeployPreconditions:
         assert "CMakeCache.txt" not in result.stdout
         assert "main.cpp.o" not in result.stdout
         assert "would sync 1 file(s)" in result.stderr
-
-
-class TestSchemaHelpers:
-    def test_default_schema_path_finds_the_contract(self) -> None:
-        assert default_schema_path().is_file()
-
-    def test_schema_version_returns_none_without_examples(self) -> None:
-        assert schema_version({}) is None
-
-    def test_schema_version_ignores_non_string_examples(self) -> None:
-        schema = {
-            "$defs": {
-                "metadata": {"properties": {"schema_version": {"examples": [1, 2]}}},
-            }
-        }
-        assert schema_version(schema) is None
 
 
 class TestMain:

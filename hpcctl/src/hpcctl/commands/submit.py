@@ -1,4 +1,9 @@
-"""The ``submit`` command: validate a serialized DAG and hand it to Slurm."""
+"""The ``submit`` command: compile a workload script and hand its DAG to Slurm.
+
+Whether the DAG is valid is entirely the business of ``frontend``, which refuses to write one that
+is not. This command never looks inside the file, and only accepts scripts, so that no DAG can reach
+the cluster without passing those checks.
+"""
 
 import dataclasses
 import re
@@ -13,11 +18,10 @@ from hpcctl import console
 from hpcctl.commands.options import DryRunOption, RawOption, StrictOption, resolve_dry_run
 from hpcctl.config import REQUIRED_TO_USE, TIME_LIMIT_PATTERN, Settings, checked, load_settings
 from hpcctl.discovery import resolve_head_node
-from hpcctl.errors import ExternalCommandError, InvalidConfigError
-from hpcctl.external import require_tools, run
+from hpcctl.errors import ExternalCommandError, InvalidConfigError, WorkloadError
+from hpcctl.external import TIMED_OUT, require_tools, run
 from hpcctl.generators.sbatch import remote_dag_path, remote_sbatch_path, render_sbatch
 from hpcctl.remote import SSH_FAILED, scp_to_argv, ssh_argv
-from hpcctl.validation import check_version_compatibility, load_schema, validate_dag_file
 
 JOB_ID_PATTERN = re.compile(r"Submitted batch job (\d+)")
 """Slurm's confirmation line, from which the job ID is extracted."""
@@ -25,32 +29,35 @@ JOB_ID_PATTERN = re.compile(r"Submitted batch job (\d+)")
 JOB_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 """Characters a job name may contain.
 
-Deliberately the same pattern the contract pins on ``metadata.dag_id``, since that is where a
-default job name comes from. The restriction is load-bearing in three places at once: the name
+The restriction is load-bearing in three places at once: the name
 becomes a filename under the run directory, a path inside a remote command string that ``ssh``
 hands to a shell, and literal text in the ``#SBATCH`` directive block.
 """
 
-DagArgument = Annotated[
+WorkloadArgument = Annotated[
     Path,
     typer.Argument(
         exists=True,
         dir_okay=False,
         readable=True,
-        help="A Python workload script that builds a DAG (compiled automatically), "
-        "or an already-serialized DAG JSON file.",
+        help="A Python workload script that builds a DAG with frontend.",
         show_default=False,
     ),
 ]
 
 
 def submit(
-    dag: DagArgument,
+    workload: WorkloadArgument,
     dry_run: DryRunOption = False,
     validate_only: Annotated[
-        bool, typer.Option("--validate-only", help="Validate the DAG and stop. Fully local.")
+        bool,
+        typer.Option(
+            "--validate-only", help="Compile the workload, which checks it, and stop. Fully local."
+        ),
     ] = False,
-    job_name: Annotated[str | None, typer.Option(help="Slurm job name.")] = None,
+    job_name: Annotated[
+        str | None, typer.Option(help="Slurm job name. Default: the script's name.")
+    ] = None,
     nodes: Annotated[
         int | None,
         typer.Option(
@@ -68,14 +75,11 @@ def submit(
     strict: StrictOption = False,
     raw: RawOption = False,
 ) -> None:
-    """Compile and validate a DAG, then submit it to Slurm as a batch job.
+    """Compile a workload script, then submit its DAG to Slurm as a batch job.
 
-    A ``.py`` argument is a workload script: it is run first (see :func:`_compile_workload`) and the
-    document it writes is what proceeds. Anything else is treated as an already-serialized
-    DAG JSON file.
-
-    Validation always runs next, in every mode: an invalid DAG must never reach the cluster, and
-    ``--validate-only`` is the fastest useful thing this CLI can do without an AWS account.
+    The script runs first, in every mode. ``frontend`` checks the DAG as the script builds it, so a
+    mistake stops here, before anything is sent. ``--validate-only`` goes no further, and needs no
+    AWS account.
 
     Geometry: ``-n N`` requests N compute instances and N+1 MPI ranks. Slurm's cyclic placement
     gives every instance one worker and wraps the highest rank (the scheduler, by engine
@@ -89,18 +93,10 @@ def submit(
         live=not dry_run and not validate_only, strict=strict, required=REQUIRED_TO_USE
     )
 
-    if dag.suffix == ".py":
-        dag = _compile_workload(dag, settings, raw=raw)
-
-    document = validate_dag_file(dag, schema_path=settings.schema_path)
-    warning = check_version_compatibility(document, load_schema(settings.schema_path))
-    if warning:
-        console.render_warning(warning)
-
-    resolved_name = _checked_job_name(job_name or _default_job_name(document, dag))
-    if not raw:
-        console.render_notice(f"{dag} is a valid DAG ({len(document['nodes'])} node(s))")
-
+    if workload.suffix != ".py":
+        raise typer.BadParameter(f"{workload} is not a Python workload script")
+    resolved_name = _checked_job_name(job_name or workload.stem.replace("_", "-"))
+    dag = _compile_workload(workload, settings, raw=raw)
     if validate_only:
         return
 
@@ -169,8 +165,8 @@ def _submitted_job_id(completed: subprocess.CompletedProcess[str]) -> str:
                 f"{completed.stderr.strip()}"
             )
         return match.group(1)
-    if completed.returncode == SSH_FAILED:
-        message = "the connection failed while submitting, so the job may or may not be queued"
+    if completed.returncode in (SSH_FAILED, TIMED_OUT):
+        message = "the connection was lost while submitting, so the job may or may not be queued"
         hint = "Check 'hpcctl status' before submitting again, or you may pay for it twice."
     else:
         message = f"sbatch did not report a job ID (exit status {completed.returncode})"
@@ -184,15 +180,14 @@ def _submitted_job_id(completed: subprocess.CompletedProcess[str]) -> str:
 
 
 def _compile_workload(script: Path, settings: Settings, *, raw: bool) -> Path:
-    """Run a Python workload script and return the DAG document it wrote.
+    """Run a workload script and return the DAG document it wrote.
 
     The contract (implemented by ``frontend.emit``): the script is executed with the destination
     path as its first argument and must serialize exactly one graph there. Running the script
-    in a subprocess rather than importing it keeps hpcctl on the right side of its own design
-    rule -- the CLI validates serialized documents and never imports the builder.
+    in a subprocess rather than importing it keeps hpcctl independent of the builder.
 
-    Compilation happens in every mode, dry-run included: it is local and free, and neither
-    validation nor the sbatch preview is possible without the document. It is the one
+    Compilation happens in every mode, dry-run included: it is local and free, and it is how a
+    workload gets checked. It is the one
     deliberate exception to "dry-run executes nothing" -- the interpreter running this very
     process, never a remote or AWS-touching tool.
 
@@ -205,17 +200,24 @@ def _compile_workload(script: Path, settings: Settings, *, raw: bool) -> Path:
         Path of the compiled document, ``<run_dir>/<script stem>.json``.
 
     Raises:
-        ExternalCommandError: If the script exits non-zero (a ``DagBuildError`` traceback
-            lands on its stderr and is surfaced).
-        InvalidConfigError: If the script exits zero without writing the document.
+        WorkloadError: If the script fails, which shows its traceback, takes too long, or writes
+            nothing.
     """
     settings.run_dir.mkdir(parents=True, exist_ok=True)
     target = settings.run_dir / f"{script.stem}.json"
     target.unlink(missing_ok=True)  # or a script that writes nothing would submit the last DAG
-    run([sys.executable, str(script), str(target)])
+    completed = run([sys.executable, str(script), str(target)], check=False)
+    if completed.returncode != 0:
+        stopped = completed.returncode == TIMED_OUT
+        raise WorkloadError(
+            f"workload script {'took too long' if stopped else 'failed'}: {script}",
+            returncode=completed.returncode,
+            stderr=completed.stderr.strip(),
+        )
     if not target.is_file():
-        raise InvalidConfigError(
+        raise WorkloadError(
             f"workload script wrote no DAG document: {script}",
+            returncode=completed.returncode,
             hint=(
                 "A workload script must end with frontend.emit(graph), which writes to the path "
                 "hpcctl passes as the script's first argument."
@@ -302,7 +304,7 @@ def _checked_job_name(name: str) -> str:
     resources. Validating once, here, closes all three.
 
     Args:
-        name: Job name from ``--job-name`` or derived from the DAG.
+        name: Job name from ``--job-name`` or the script's file name.
 
     Returns:
         The name, unchanged, when it is safe.
@@ -320,21 +322,3 @@ def _checked_job_name(name: str) -> str:
             ),
         )
     return name
-
-
-def _default_job_name(document: dict[str, object], dag: Path) -> str:
-    """Derive a job name from the DAG's own identifier.
-
-    Args:
-        document: The validated DAG document.
-        dag: Path to the DAG file, used as a fallback.
-
-    Returns:
-        ``metadata.dag_id`` when present, otherwise the file stem.
-    """
-    metadata = document.get("metadata")
-    if isinstance(metadata, dict):
-        dag_id = metadata.get("dag_id")
-        if isinstance(dag_id, str) and dag_id:
-            return dag_id
-    return dag.stem

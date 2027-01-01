@@ -14,7 +14,7 @@ class ExitCode(IntEnum):
     INTERNAL = 1
     USAGE = 2
     CONFIG = 3
-    DAG_INVALID = 4
+    WORKLOAD_FAILED = 4
     TOOL_MISSING = 5
     COMMAND_FAILED = 6
     ABORTED = 7

@@ -16,7 +16,6 @@ from importlib import metadata
 from typing import Annotated, Any
 
 import typer
-from rich.markup import escape
 
 from hpcctl import console
 from hpcctl.commands.boot import boot
@@ -25,7 +24,7 @@ from hpcctl.commands.destroy import destroy
 from hpcctl.commands.result import result
 from hpcctl.commands.status import status
 from hpcctl.commands.submit import submit
-from hpcctl.errors import DagValidationError, ExternalCommandError, HpcctlError
+from hpcctl.errors import ExternalCommandError, HpcctlError
 
 app = typer.Typer(
     name="hpcctl",
@@ -65,11 +64,6 @@ def handled[F: Callable[..., None]](command: F) -> F:
                 # validation errors, sbatch's rejection reason. Hiding it sends the operator
                 # off to re-run the command by hand just to see why it failed.
                 console.err().print(err.stderr, markup=False)
-            if isinstance(err, DagValidationError) and err.problems:
-                table = console.new_table("schema violations", "path", "problem")
-                for pointer, message in err.problems:
-                    table.add_row(escape(pointer or "/"), escape(message))
-                console.err().print(table)
             raise typer.Exit(int(err.code)) from err
 
     return wrapper  # type: ignore[return-value]

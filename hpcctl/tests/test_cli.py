@@ -7,11 +7,10 @@ governing constraint of the whole design: every dry-run completes with no AWS cr
 No test here may require network, credentials, ``pcluster``, or ``aws``.
 """
 
-import json
 from pathlib import Path
 
 import pytest
-from conftest import blank_env, valid_dag_document
+from conftest import blank_env
 from typer.testing import CliRunner
 
 from hpcctl.cli import app
@@ -63,8 +62,8 @@ class TestDryRunNeedsNothing:
         )
         assert result.exit_code == 0, result.stdout + result.stderr
 
-    def test_submit(self, runner: CliRunner, valid_dag: Path) -> None:
-        result = runner.invoke(app, ["submit", "--dry-run", str(valid_dag)], env=blank_env())
+    def test_submit(self, runner: CliRunner, workload: Path) -> None:
+        result = runner.invoke(app, ["submit", "--dry-run", str(workload)], env=blank_env())
         assert result.exit_code == 0, result.stdout + result.stderr
 
     def test_no_aws_tooling_is_visible(self) -> None:
@@ -247,80 +246,29 @@ class TestDestroyConfirmation:
 
 
 class TestSubmit:
-    def test_validate_only_on_a_good_dag_exits_zero(
-        self, runner: CliRunner, valid_dag: Path
-    ) -> None:
-        result = runner.invoke(
-            app,
-            ["submit", "--dry-run", str(valid_dag), "--validate-only"],
-            env=blank_env(),
-        )
-        assert result.exit_code == 0
-
-    def test_validate_only_on_a_bad_dag_exits_four(self, runner: CliRunner, tmp_path: Path) -> None:
-        document = valid_dag_document()
-        document["nodes"][2]["op"] = "not_an_op"
-        bad = tmp_path / "bad.json"
-        bad.write_text(json.dumps(document), encoding="utf-8")
-        result = runner.invoke(
-            app, ["submit", "--dry-run", str(bad), "--validate-only"], env=blank_env()
-        )
-        assert result.exit_code == ExitCode.DAG_INVALID
-
-    def test_malformed_json_exits_four(self, runner: CliRunner, tmp_path: Path) -> None:
-        bad = tmp_path / "bad.json"
-        bad.write_text("{oops", encoding="utf-8")
-        result = runner.invoke(app, ["submit", "--dry-run", str(bad)], env=blank_env())
-        assert result.exit_code == ExitCode.DAG_INVALID
-
-    def test_violations_are_tabulated_on_stderr(self, runner: CliRunner, tmp_path: Path) -> None:
-        document = valid_dag_document()
-        document["nodes"][2]["op"] = "not_an_op"
-        bad = tmp_path / "bad.json"
-        bad.write_text(json.dumps(document), encoding="utf-8")
-        result = runner.invoke(app, ["submit", "--dry-run", str(bad)], env=blank_env())
-        assert "schema violations" in result.stderr
-
-    def test_validation_runs_before_anything_else(self, runner: CliRunner, tmp_path: Path) -> None:
-        """An invalid DAG must never reach the cluster, even with --execute."""
-        bad = tmp_path / "bad.json"
-        bad.write_text("{oops", encoding="utf-8")
-        result = runner.invoke(
-            app,
-            ["submit", str(bad), "--execute"],
-            env=blank_env(AWS_REGION="us-east-1"),
-        )
-        assert result.exit_code == ExitCode.DAG_INVALID
-
-    def test_missing_dag_file_exits_usage(self, runner: CliRunner, tmp_path: Path) -> None:
-        result = runner.invoke(
-            app, ["submit", "--dry-run", str(tmp_path / "absent.json")], env=blank_env()
-        )
-        assert result.exit_code == ExitCode.USAGE
-
-    def test_dry_run_prints_the_batch_script(self, runner: CliRunner, valid_dag: Path) -> None:
-        result = runner.invoke(app, ["submit", "--dry-run", str(valid_dag)], env=blank_env())
+    def test_dry_run_prints_the_batch_script(self, runner: CliRunner, workload: Path) -> None:
+        result = runner.invoke(app, ["submit", "--dry-run", str(workload)], env=blank_env())
         assert "#SBATCH --job-name=bench-matmul-001" in result.stdout
 
-    def test_job_name_defaults_to_the_dag_id(self, runner: CliRunner, valid_dag: Path) -> None:
-        result = runner.invoke(app, ["submit", "--dry-run", str(valid_dag)], env=blank_env())
+    def test_job_name_defaults_to_the_script_name(self, runner: CliRunner, workload: Path) -> None:
+        result = runner.invoke(app, ["submit", "--dry-run", str(workload)], env=blank_env())
         assert "bench-matmul-001" in result.stdout
 
-    def test_job_name_override(self, runner: CliRunner, valid_dag: Path) -> None:
+    def test_job_name_override(self, runner: CliRunner, workload: Path) -> None:
         result = runner.invoke(
             app,
-            ["submit", "--dry-run", str(valid_dag), "--job-name", "custom-job"],
+            ["submit", "--dry-run", str(workload), "--job-name", "custom-job"],
             env=blank_env(),
         )
         assert "--job-name=custom-job" in result.stdout
 
-    def test_geometry_overrides_reach_the_script(self, runner: CliRunner, valid_dag: Path) -> None:
+    def test_geometry_overrides_reach_the_script(self, runner: CliRunner, workload: Path) -> None:
         result = runner.invoke(
             app,
             [
                 "submit",
                 "--dry-run",
-                str(valid_dag),
+                str(workload),
                 "--nodes",
                 "8",
                 "--ntasks",
@@ -335,36 +283,23 @@ class TestSubmit:
         assert "--time=01:00:00" in result.stdout
 
     def test_writes_the_generated_script(
-        self, runner: CliRunner, valid_dag: Path, tmp_path: Path
+        self, runner: CliRunner, workload: Path, tmp_path: Path
     ) -> None:
-        result = runner.invoke(app, ["submit", "--dry-run", str(valid_dag)], env=blank_env())
+        result = runner.invoke(app, ["submit", "--dry-run", str(workload)], env=blank_env())
         assert result.exit_code == 0
         written = tmp_path / ".hpcctl-run" / "bench-matmul-001.sbatch.generated"
         assert written.is_file()
 
-    def test_validate_only_writes_nothing(
-        self, runner: CliRunner, valid_dag: Path, tmp_path: Path
+    def test_validate_only_writes_no_batch_script(
+        self, runner: CliRunner, workload: Path, tmp_path: Path
     ) -> None:
-        """The fully-local path touches nothing but reads."""
         runner.invoke(
             app,
-            ["submit", "--dry-run", str(valid_dag), "--validate-only"],
+            ["submit", "--dry-run", str(workload), "--validate-only"],
             env=blank_env(),
         )
-        assert not (tmp_path / ".hpcctl-run").exists()
-
-    def test_version_mismatch_warns_without_failing(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
-        document = valid_dag_document()
-        document["metadata"]["schema_version"] = "2.0.0"
-        path = tmp_path / "future.json"
-        path.write_text(json.dumps(document), encoding="utf-8")
-        result = runner.invoke(
-            app, ["submit", "--dry-run", str(path), "--validate-only"], env=blank_env()
-        )
-        assert result.exit_code == 0
-        assert "major versions differ" in result.stderr
+        written = [path.name for path in (tmp_path / ".hpcctl-run").iterdir()]
+        assert written == ["bench_matmul_001.json"]
 
 
 class TestDeploy:
@@ -496,7 +431,7 @@ class TestExitCodeContract:
         assert ExitCode.INTERNAL.value == 1
         assert ExitCode.USAGE.value == 2
         assert ExitCode.CONFIG.value == 3
-        assert ExitCode.DAG_INVALID.value == 4
+        assert ExitCode.WORKLOAD_FAILED.value == 4
         assert ExitCode.TOOL_MISSING.value == 5
         assert ExitCode.COMMAND_FAILED.value == 6
         assert ExitCode.ABORTED.value == 7
@@ -522,15 +457,15 @@ class TestExecuteIsTheDefault:
         result = runner.invoke(app, ["boot"], env=blank_env())
         assert result.exit_code == ExitCode.CONFIG
 
-    def test_bare_submit_attempts_live_execution(self, runner: CliRunner, valid_dag: Path) -> None:
-        result = runner.invoke(app, ["submit", str(valid_dag)], env=blank_env())
+    def test_bare_submit_attempts_live_execution(self, runner: CliRunner, workload: Path) -> None:
+        result = runner.invoke(app, ["submit", str(workload)], env=blank_env())
         assert result.exit_code == ExitCode.CONFIG
 
     def test_validate_only_stays_local_despite_the_execute_default(
-        self, runner: CliRunner, valid_dag: Path
+        self, runner: CliRunner, workload: Path
     ) -> None:
         """--validate-only needs no AWS config even though submit defaults to execute."""
-        result = runner.invoke(app, ["submit", str(valid_dag), "--validate-only"], env=blank_env())
+        result = runner.invoke(app, ["submit", str(workload), "--validate-only"], env=blank_env())
         assert result.exit_code == 0, result.stderr
 
     def test_kill_switch_blocks_the_default_execute_path(self, runner: CliRunner) -> None:
@@ -543,141 +478,116 @@ class TestExecuteIsTheDefault:
 class TestSubmitGeometry:
     """-n N means N instances and N+1 ranks: the scheduler shares a machine with one worker."""
 
-    def test_n_derives_ranks_as_nodes_plus_one(self, runner: CliRunner, valid_dag: Path) -> None:
+    def test_n_derives_ranks_as_nodes_plus_one(self, runner: CliRunner, workload: Path) -> None:
         result = runner.invoke(
-            app, ["submit", "--dry-run", str(valid_dag), "-n", "4"], env=blank_env()
+            app, ["submit", "--dry-run", str(workload), "-n", "4"], env=blank_env()
         )
         assert "--nodes=4" in result.stdout
         assert "--ntasks=5" in result.stdout
 
-    def test_long_form_nodes_flag_derives_too(self, runner: CliRunner, valid_dag: Path) -> None:
+    def test_long_form_nodes_flag_derives_too(self, runner: CliRunner, workload: Path) -> None:
         result = runner.invoke(
             app,
-            ["submit", "--dry-run", str(valid_dag), "--nodes", "3"],
+            ["submit", "--dry-run", str(workload), "--nodes", "3"],
             env=blank_env(),
         )
         assert "--nodes=3" in result.stdout
         assert "--ntasks=4" in result.stdout
 
-    def test_explicit_ntasks_beats_the_derivation(self, runner: CliRunner, valid_dag: Path) -> None:
+    def test_explicit_ntasks_beats_the_derivation(self, runner: CliRunner, workload: Path) -> None:
         result = runner.invoke(
             app,
-            ["submit", "--dry-run", str(valid_dag), "-n", "4", "--ntasks", "9"],
+            ["submit", "--dry-run", str(workload), "-n", "4", "--ntasks", "9"],
             env=blank_env(),
         )
         assert "--nodes=4" in result.stdout
         assert "--ntasks=9" in result.stdout
 
-    def test_env_nodes_also_derives(self, runner: CliRunner, valid_dag: Path) -> None:
+    def test_env_nodes_also_derives(self, runner: CliRunner, workload: Path) -> None:
         result = runner.invoke(
             app,
-            ["submit", "--dry-run", str(valid_dag)],
+            ["submit", "--dry-run", str(workload)],
             env=blank_env(HPCCTL_NODES="6", HPCCTL_MAX_NODES="6"),
         )
         assert "--nodes=6" in result.stdout
         assert "--ntasks=7" in result.stdout
 
-    def test_default_is_one_node_two_ranks(self, runner: CliRunner, valid_dag: Path) -> None:
-        result = runner.invoke(app, ["submit", "--dry-run", str(valid_dag)], env=blank_env())
+    def test_default_is_one_node_two_ranks(self, runner: CliRunner, workload: Path) -> None:
+        result = runner.invoke(app, ["submit", "--dry-run", str(workload)], env=blank_env())
         assert "--nodes=1" in result.stdout
         assert "--ntasks=2" in result.stdout
 
     @pytest.mark.parametrize("count", ["0", "-3", "99"])
     def test_node_count_outside_queue_bounds_exits_config(
-        self, runner: CliRunner, valid_dag: Path, count: str
+        self, runner: CliRunner, workload: Path, count: str
     ) -> None:
         """Slurm would leave an oversized request pending forever; catch it locally."""
         result = runner.invoke(
-            app, ["submit", "--dry-run", str(valid_dag), "-n", count], env=blank_env()
+            app, ["submit", "--dry-run", str(workload), "-n", count], env=blank_env()
         )
         assert result.exit_code == ExitCode.CONFIG
         assert "queue allows" in result.stderr
 
     def test_node_count_from_the_environment_is_validated_too(
-        self, runner: CliRunner, valid_dag: Path
+        self, runner: CliRunner, workload: Path
     ) -> None:
         result = runner.invoke(
             app,
-            ["submit", "--dry-run", str(valid_dag)],
+            ["submit", "--dry-run", str(workload)],
             env=blank_env(HPCCTL_NODES="99"),
         )
         assert result.exit_code == ExitCode.CONFIG
 
-    def test_non_integer_node_count_exits_usage(self, runner: CliRunner, valid_dag: Path) -> None:
+    def test_non_integer_node_count_exits_usage(self, runner: CliRunner, workload: Path) -> None:
         result = runner.invoke(
-            app, ["submit", "--dry-run", str(valid_dag), "-n", "many"], env=blank_env()
+            app, ["submit", "--dry-run", str(workload), "-n", "many"], env=blank_env()
         )
         assert result.exit_code == ExitCode.USAGE
 
-    def test_dag_is_a_positional_argument(self, runner: CliRunner) -> None:
-        """`submit` without a DAG must say what is missing, not demand a flag."""
+    def test_workload_is_a_positional_argument(self, runner: CliRunner) -> None:
+        """`submit` without a workload must say what is missing, not demand a flag."""
         result = runner.invoke(app, ["submit", "--dry-run"], env=blank_env())
         assert result.exit_code == ExitCode.USAGE
-        assert "dag" in (result.stderr + result.stdout).lower()
+        assert "workload" in (result.stderr + result.stdout).lower()
 
-    def test_srun_pins_cyclic_distribution(self, runner: CliRunner, valid_dag: Path) -> None:
+    def test_srun_pins_cyclic_distribution(self, runner: CliRunner, workload: Path) -> None:
         """Cyclic placement is what wraps the scheduler (highest rank) onto the first instance."""
         result = runner.invoke(
-            app, ["submit", "--dry-run", str(valid_dag), "--raw"], env=blank_env()
+            app, ["submit", "--dry-run", str(workload), "--raw"], env=blank_env()
         )
         assert "--distribution=cyclic" in result.stdout
 
 
 class TestSubmitWorkloadScript:
-    """`submit <workload.py>` compiles the script to a DAG document before validating."""
+    """`submit <workload.py>` runs the script, which checks and writes its DAG."""
 
-    @pytest.fixture
-    def workload_script(self, valid_dag: Path, tmp_path: Path) -> Path:
-        """Create a stand-in workload script honouring the argv[1] output contract.
-
-        It copies a pre-built valid document rather than importing ``frontend``: these tests
-        exercise hpcctl's compile contract, not the builder.
-
-        Args:
-            valid_dag: A valid serialized DAG file.
-            tmp_path: Per-test scratch directory.
-
-        Returns:
-            Path to an executable workload script.
-        """
-        script = tmp_path / "workload-mini.py"
-        script.write_text(
-            f"import shutil, sys\nshutil.copy({str(valid_dag)!r}, sys.argv[1])\n",
-            encoding="utf-8",
-        )
-        return script
-
-    def test_dry_run_compiles_and_previews(self, runner: CliRunner, workload_script: Path) -> None:
-        result = runner.invoke(app, ["submit", str(workload_script), "--dry-run"], env=blank_env())
+    def test_dry_run_compiles_and_previews(self, runner: CliRunner, workload: Path) -> None:
+        result = runner.invoke(app, ["submit", str(workload), "--dry-run"], env=blank_env())
         assert result.exit_code == 0, result.stdout + result.stderr
         assert "compiled" in result.stderr
         assert "sbatch" in result.stdout
 
     def test_compiled_document_lands_in_the_run_dir(
-        self, runner: CliRunner, workload_script: Path, tmp_path: Path
+        self, runner: CliRunner, workload: Path, tmp_path: Path
     ) -> None:
         run_dir = tmp_path / "run"
         result = runner.invoke(
             app,
-            ["submit", str(workload_script), "--dry-run"],
+            ["submit", str(workload), "--dry-run"],
             env=blank_env(HPCCTL_RUN_DIR=str(run_dir)),
         )
         assert result.exit_code == 0
-        assert (run_dir / "workload-mini.json").is_file()
+        assert (run_dir / "bench_matmul_001.json").is_file()
 
-    def test_validate_only_works_on_a_workload_script(
-        self, runner: CliRunner, workload_script: Path
-    ) -> None:
-        result = runner.invoke(
-            app, ["submit", str(workload_script), "--validate-only"], env=blank_env()
-        )
+    def test_validate_only_works_on_a_workload(self, runner: CliRunner, workload: Path) -> None:
+        result = runner.invoke(app, ["submit", str(workload), "--validate-only"], env=blank_env())
         assert result.exit_code == 0, result.stdout + result.stderr
-        assert "valid DAG" in result.stderr
+        assert "compiled" in result.stderr
 
-    def test_a_crashing_script_exits_command_failed(
+    def test_a_crashing_script_exits_workload_failed(
         self, runner: CliRunner, tmp_path: Path
     ) -> None:
-        """A DagBuildError traceback in the script surfaces as exit 6 with its stderr."""
+        """A DagBuildError traceback in the script surfaces as exit 4 with its stderr."""
         script = tmp_path / "broken.py"
         script.write_text(
             "import sys\nprint('ShapeMismatchError: 64x32 dot 16x8', file=sys.stderr)\n"
@@ -685,19 +595,14 @@ class TestSubmitWorkloadScript:
             encoding="utf-8",
         )
         result = runner.invoke(app, ["submit", str(script), "--dry-run"], env=blank_env())
-        assert result.exit_code == ExitCode.COMMAND_FAILED
+        assert result.exit_code == ExitCode.WORKLOAD_FAILED
         assert "ShapeMismatchError" in result.stderr
 
-    def test_a_script_that_writes_nothing_exits_config(
+    def test_a_script_that_writes_nothing_exits_workload_failed(
         self, runner: CliRunner, tmp_path: Path
     ) -> None:
         script = tmp_path / "silent.py"
         script.write_text("pass\n", encoding="utf-8")
         result = runner.invoke(app, ["submit", str(script), "--dry-run"], env=blank_env())
-        assert result.exit_code == ExitCode.CONFIG
+        assert result.exit_code == ExitCode.WORKLOAD_FAILED
         assert "frontend.emit" in result.stderr
-
-    def test_json_documents_still_submit_directly(self, runner: CliRunner, valid_dag: Path) -> None:
-        result = runner.invoke(app, ["submit", str(valid_dag), "--dry-run"], env=blank_env())
-        assert result.exit_code == 0
-        assert "compiled" not in result.stderr

@@ -100,20 +100,20 @@ class TestRawIsPipeable:
         assert RAW_DELIMITER.startswith("#")
 
     def test_submit_raw_emits_only_the_batch_script(
-        self, runner: CliRunner, valid_dag: Path
+        self, runner: CliRunner, workload: Path
     ) -> None:
         result = runner.invoke(
-            app, ["submit", "--dry-run", str(valid_dag), "--raw"], env=blank_env()
+            app, ["submit", "--dry-run", str(workload), "--raw"], env=blank_env()
         )
         assert result.exit_code == 0
         artifacts = split_artifacts(result.stdout)
         assert set(artifacts) == {"sbatch"}
 
     def test_submit_raw_passes_bash_syntax_check(
-        self, runner: CliRunner, valid_dag: Path, tmp_path: Path
+        self, runner: CliRunner, workload: Path, tmp_path: Path
     ) -> None:
         result = runner.invoke(
-            app, ["submit", "--dry-run", str(valid_dag), "--raw"], env=blank_env()
+            app, ["submit", "--dry-run", str(workload), "--raw"], env=blank_env()
         )
         path = tmp_path / "piped.sbatch"
         path.write_text(split_artifacts(result.stdout)["sbatch"], encoding="utf-8")

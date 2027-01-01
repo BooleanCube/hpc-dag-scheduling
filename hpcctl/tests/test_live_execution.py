@@ -11,6 +11,8 @@ import os
 import re
 import shlex
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,6 +22,7 @@ from typer.testing import CliRunner
 from hpcctl.cli import app
 from hpcctl.commands.status import SQUEUE_FORMAT
 from hpcctl.exit_codes import ExitCode
+from hpcctl.external import COMMAND_LIMIT, TIMED_OUT
 
 DESCRIBE_PAYLOAD = {
     "clusterName": "hpc-dag-baseline",
@@ -332,9 +335,9 @@ class TestDeployLive:
 
 
 class TestSubmitLive:
-    def test_stages_then_submits(self, runner: CliRunner, tools: Recorder, valid_dag: Path) -> None:
+    def test_stages_then_submits(self, runner: CliRunner, tools: Recorder, workload: Path) -> None:
         result = runner.invoke(
-            app, ["submit", "--execute", str(valid_dag)], env=blank_env(**LIVE_ENV)
+            app, ["submit", "--execute", str(workload)], env=blank_env(**LIVE_ENV)
         )
         assert result.exit_code == 0, result.stderr
         calls = tools.calls()
@@ -342,14 +345,14 @@ class TestSubmitLive:
         assert any(line.startswith("ssh") for line in calls)
 
     def test_creates_the_remote_dag_dir_before_copying(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+        self, runner: CliRunner, tools: Recorder, workload: Path
     ) -> None:
         """Create the remote DAG directory before copying into it.
 
         Without the mkdir the very first submit against a new cluster fails with
         "No such file or directory".
         """
-        runner.invoke(app, ["submit", "--execute", str(valid_dag)], env=blank_env(**LIVE_ENV))
+        runner.invoke(app, ["submit", "--execute", str(workload)], env=blank_env(**LIVE_ENV))
         calls = tools.calls()
         mkdir = next(i for i, line in enumerate(calls) if "mkdir -p" in line)
         first_scp = min(i for i, line in enumerate(calls) if line.startswith("scp"))
@@ -357,9 +360,9 @@ class TestSubmitLive:
         assert mkdir < first_scp
 
     def test_copies_before_submitting(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+        self, runner: CliRunner, tools: Recorder, workload: Path
     ) -> None:
-        runner.invoke(app, ["submit", "--execute", str(valid_dag)], env=blank_env(**LIVE_ENV))
+        runner.invoke(app, ["submit", "--execute", str(workload)], env=blank_env(**LIVE_ENV))
         calls = tools.calls()
         last_scp = max(i for i, line in enumerate(calls) if line.startswith("scp"))
         # "/sbatch " (the executable), not "sbatch": the staged script's own filename ends in
@@ -368,36 +371,35 @@ class TestSubmitLive:
         assert last_scp < sbatch
 
     def test_reports_the_parsed_job_id(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+        self, runner: CliRunner, tools: Recorder, workload: Path
     ) -> None:
         result = runner.invoke(
-            app, ["submit", "--execute", str(valid_dag)], env=blank_env(**LIVE_ENV)
+            app, ["submit", "--execute", str(workload)], env=blank_env(**LIVE_ENV)
         )
         assert "12345" in result.stdout
 
     def test_unparseable_sbatch_output_exits_command_failed(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+        self, runner: CliRunner, tools: Recorder, workload: Path
     ) -> None:
         tools.install("ssh", stdout="something unexpected\n")
         result = runner.invoke(
-            app, ["submit", "--execute", str(valid_dag)], env=blank_env(**LIVE_ENV)
+            app, ["submit", "--execute", str(workload)], env=blank_env(**LIVE_ENV)
         )
         assert result.exit_code == ExitCode.COMMAND_FAILED
 
-    def test_invalid_dag_never_reaches_the_cluster(
+    def test_a_workload_that_fails_never_reaches_the_cluster(
         self, runner: CliRunner, tools: Recorder, tmp_path: Path
     ) -> None:
-        bad = tmp_path / "bad.json"
-        bad.write_text("{oops", encoding="utf-8")
+        bad = tmp_path / "bad.py"
+        bad.write_text("raise ValueError('cycle')", encoding="utf-8")
         result = runner.invoke(app, ["submit", "--execute", str(bad)], env=blank_env(**LIVE_ENV))
-        assert result.exit_code == ExitCode.DAG_INVALID
-        assert not tools.called("scp")
-        assert not tools.called("ssh")
+        assert result.exit_code == ExitCode.WORKLOAD_FAILED
+        assert tools.calls() == []
 
     def test_sbatch_targets_the_remote_script(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+        self, runner: CliRunner, tools: Recorder, workload: Path
     ) -> None:
-        runner.invoke(app, ["submit", "--execute", str(valid_dag)], env=blank_env(**LIVE_ENV))
+        runner.invoke(app, ["submit", "--execute", str(workload)], env=blank_env(**LIVE_ENV))
         ssh_call = next(line for line in tools.calls() if "/sbatch " in line)
         assert "/opt/slurm/bin/sbatch /shared/dags/bench-matmul-001.sbatch.generated" in ssh_call
 
@@ -425,11 +427,11 @@ class TestHeadNodeDiscovery:
         assert "ubuntu@203.0.113.10:" in rsync
 
     def test_submit_discovers_the_head_node(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+        self, runner: CliRunner, tools: Recorder, workload: Path
     ) -> None:
         result = runner.invoke(
             app,
-            ["submit", "--execute", str(valid_dag)],
+            ["submit", "--execute", str(workload)],
             env=blank_env(**self.ENV_WITHOUT_HOST),
         )
         assert result.exit_code == 0, result.stderr
@@ -515,41 +517,68 @@ class TestLostConnections:
     """What matters when a connection dies: is a job queued, and are the files complete?"""
 
     def test_a_job_id_counts_even_if_the_connection_then_fails(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+        self, runner: CliRunner, tools: Recorder, workload: Path
     ) -> None:
         real = tools.directory / "ssh"
         tools.install("ssh", stdout="Submitted batch job 77\n", stderr=DROPPED, exit_code=255)
         # Only the submission fails: the mkdir before it must succeed.
         script = real.read_text(encoding="utf-8")
         real.write_text(script.replace("exit 255", '[[ "$*" == *mkdir* ]] || exit 255'), "utf-8")
-        result = runner.invoke(app, ["submit", str(valid_dag)], env=blank_env(**LIVE_ENV))
+        result = runner.invoke(app, ["submit", str(workload)], env=blank_env(**LIVE_ENV))
         assert result.exit_code == ExitCode.OK
         assert "77" in result.stdout
         assert "not responding" in result.stderr
 
     def test_an_unknown_outcome_warns_against_submitting_twice(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+        self, runner: CliRunner, tools: Recorder, workload: Path
     ) -> None:
         real = tools.directory / "ssh"
         tools.install("ssh", stderr=DROPPED, exit_code=255)
         script = real.read_text(encoding="utf-8")
         real.write_text(script.replace("exit 255", '[[ "$*" == *mkdir* ]] || exit 255'), "utf-8")
-        result = runner.invoke(app, ["submit", str(valid_dag)], env=blank_env(**LIVE_ENV))
+        result = runner.invoke(app, ["submit", str(workload)], env=blank_env(**LIVE_ENV))
         assert result.exit_code == ExitCode.COMMAND_FAILED
         assert "may or may not be queued" in " ".join(result.stderr.split())
         assert "hpcctl status" in result.stderr
 
     def test_a_rejection_by_slurm_shows_the_reason(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+        self, runner: CliRunner, tools: Recorder, workload: Path
     ) -> None:
         real = tools.directory / "ssh"
         tools.install("ssh", stderr="sbatch: error: invalid partition", exit_code=1)
         script = real.read_text(encoding="utf-8")
         real.write_text(script.replace("exit 1", '[[ "$*" == *mkdir* ]] || exit 1'), "utf-8")
-        result = runner.invoke(app, ["submit", str(valid_dag)], env=blank_env(**LIVE_ENV))
+        result = runner.invoke(app, ["submit", str(workload)], env=blank_env(**LIVE_ENV))
         assert result.exit_code == ExitCode.COMMAND_FAILED
         assert "invalid partition" in result.stderr
         assert "may or may not" not in result.stderr
+
+    def test_a_submission_that_hangs_is_stopped(
+        self,
+        runner: CliRunner,
+        tools: Recorder,
+        workload: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def stopped(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            hangs = "/sbatch " in argv[-1]
+            target = Path(argv[-1])
+            if argv[0] == sys.executable:
+                target.write_text("a DAG", encoding="utf-8")
+            return subprocess.CompletedProcess(argv, TIMED_OUT if hangs else 0, "", "")
+
+        monkeypatch.setattr("hpcctl.commands.submit.run", stopped)
+        result = runner.invoke(app, ["submit", str(workload)], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.COMMAND_FAILED
+        assert "may or may not be queued" in " ".join(result.stderr.split())
+
+    def test_a_whole_submission_fits_in_half_an_hour(
+        self, runner: CliRunner, tools: Recorder, workload: Path
+    ) -> None:
+        env = blank_env(**TestHeadNodeDiscovery.ENV_WITHOUT_HOST)
+        assert runner.invoke(app, ["submit", str(workload)], env=env).exit_code == ExitCode.OK
+        compiling = 1
+        assert (compiling + len(tools.calls())) * COMMAND_LIMIT <= 30 * 60
 
     def test_a_broken_download_is_an_error(self, runner: CliRunner, tools: Recorder) -> None:
         tools.install("scp", stderr=DROPPED, exit_code=255)
@@ -574,11 +603,11 @@ class TestLostConnections:
         assert "Permission denied" in result.stderr
 
     def test_discovery_says_why_it_failed(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+        self, runner: CliRunner, tools: Recorder, workload: Path
     ) -> None:
         tools.install("pcluster", stderr="ExpiredToken", exit_code=1)
         env = blank_env(**TestHeadNodeDiscovery.ENV_WITHOUT_HOST)
-        result = runner.invoke(app, ["submit", str(valid_dag)], env=env)
+        result = runner.invoke(app, ["submit", str(workload)], env=env)
         assert result.exit_code == ExitCode.CLUSTER_STATE
         assert "ExpiredToken" in result.stderr
 
@@ -590,7 +619,7 @@ class TestTextFromOutside:
         script = tmp_path / "bad.py"
         script.write_text('raise ValueError("no [/shared/x] in [nodes]")', encoding="utf-8")
         result = runner.invoke(app, ["submit", str(script), "--validate-only"], env=blank_env())
-        assert result.exit_code == ExitCode.COMMAND_FAILED
+        assert result.exit_code == ExitCode.WORKLOAD_FAILED
         assert "no [/shared/x] in [nodes]" in result.stderr
 
     def test_boot_succeeds_whatever_pcluster_prints(
@@ -610,27 +639,26 @@ class TestTextFromOutside:
 
 class TestSubmitHandlesFilesSafely:
     def test_a_script_that_writes_nothing_does_not_submit_the_last_dag(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path, tmp_path: Path
+        self, runner: CliRunner, workload: Path
     ) -> None:
-        script = tmp_path / "wl.py"
-        copy = f"import shutil, sys; shutil.copy({str(valid_dag)!r}, sys.argv[1])"
-        script.write_text(copy, encoding="utf-8")
-        command = ["submit", str(script), "--validate-only"]
+        command = ["submit", str(workload), "--validate-only"]
         assert runner.invoke(app, command, env=blank_env()).exit_code == ExitCode.OK
-        script.write_text("pass", encoding="utf-8")
+        workload.write_text("pass", encoding="utf-8")
         result = runner.invoke(app, command, env=blank_env())
-        assert result.exit_code == ExitCode.CONFIG
+        assert result.exit_code == ExitCode.WORKLOAD_FAILED
         assert "wrote no DAG document" in result.stderr
 
-    def test_the_local_file_name_never_reaches_the_cluster(
-        self, runner: CliRunner, tools: Recorder, valid_dag: Path, tmp_path: Path
+    def test_an_odd_file_name_never_reaches_the_cluster(
+        self, runner: CliRunner, tools: Recorder, workload: Path, tmp_path: Path
     ) -> None:
-        odd = tmp_path / "a b;touch PWN.json"
-        odd.write_bytes(valid_dag.read_bytes())
-        result = runner.invoke(app, ["submit", str(odd)], env=blank_env(**LIVE_ENV))
+        odd = workload.rename(tmp_path / "a b;touch PWN.py")
+        env = blank_env(**LIVE_ENV)
+        assert runner.invoke(app, ["submit", str(odd)], env=env).exit_code == ExitCode.CONFIG
+        assert tools.calls() == []
+        result = runner.invoke(app, ["submit", str(odd), "--job-name", "fine"], env=env)
         assert result.exit_code == ExitCode.OK
-        assert any("203.0.113.10:/shared/dags/bench-matmul-001.json" in c for c in tools.calls())
-        batch = tmp_path / ".hpcctl-run" / "bench-matmul-001.sbatch.generated"
+        assert any("203.0.113.10:/shared/dags/fine.json" in call for call in tools.calls())
+        batch = tmp_path / ".hpcctl-run" / "fine.sbatch.generated"
         assert "PWN" not in batch.read_text(encoding="utf-8")
 
     @pytest.mark.parametrize(
@@ -650,11 +678,11 @@ class TestSubmitHandlesFilesSafely:
         self,
         runner: CliRunner,
         tools: Recorder,
-        valid_dag: Path,
+        workload: Path,
         command: list[str],
         extra: dict[str, str],
     ) -> None:
-        argv = [str(valid_dag) if part == "DAG" else part for part in command]
+        argv = [str(workload) if part == "DAG" else part for part in command]
         result = runner.invoke(app, argv, env=blank_env(**LIVE_ENV, **extra))
         assert result.exit_code == ExitCode.CONFIG
         assert tools.calls() == []
