@@ -1,6 +1,6 @@
 """grand-mixed-001 — the final exam: four workload families in one heterogeneous graph.
 
-Size class: extra-large graph (330 nodes), tensors from 32 bytes to 32 MiB.
+Size class: extra-large graph (330 nodes), tensors from 8 bytes to 32 MiB.
 
 What it measures: everything at once, interacting. Four families share one graph:
 a bandwidth-heavy (2048,2048) matmul spine; a 16-path Monte-Carlo cloud on (4096,) vectors;

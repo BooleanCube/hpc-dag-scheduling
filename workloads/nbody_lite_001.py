@@ -1,11 +1,11 @@
-"""nbody-lite-001 — hundreds of 24-byte tensor ops: communication cost dwarfs compute.
+"""nbody-lite-001 — 127 operations on 24-byte tensors: communication cost dwarfs compute.
 
 Size class: large graph (159 nodes), every tensor a (3,) vector (24 bytes).
 
 What it measures: overhead discipline. Thirty-two "bodies" produce ring cross products
 (r_i = p_i x p_{i+1}), each torque mixes its own and its neighbour's result, and a global
 reduction folds everything down — so the graph is dense with dependencies but each op is
-maybe a dozen FLOPs. Shipping ANY of these tasks to another rank costs orders of magnitude
+at most 9 FLOPs. Shipping ANY of these tasks to another rank costs orders of magnitude
 more in latency than executing it in place; the optimal schedule at every instance count is
 close to "one rank does everything". A scheduler that proudly balances this workload across
 four instances demonstrates exactly the pathology this case exists to catch. Real-world

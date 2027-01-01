@@ -48,7 +48,7 @@ convention) onto the first instance beside worker rank 0, so no machine idles un
 scheduler. Omit `-n` for `HPCCTL_NODES` (default 1 → 2 ranks); the count must sit within the
 queue's `HPCCTL_MIN_NODES`/`HPCCTL_MAX_NODES` bounds or submit refuses it locally. `--ntasks`
 overrides the derivation for irregular experiments. Jobs get their machines exclusively, so
-ones that overlap do not affect each other's timings.
+ones that overlap do not compete for CPU or memory. They still share the head node and `/shared`.
 
 **Results:** every job runs with cwd = `/shared/dags/results/<job id>/` on the shared
 filesystem. `result <job id>` downloads the Slurm stdout log, the stderr log (absent for a
@@ -71,7 +71,7 @@ variable. Three rules worth repeating:
 ### Cost (us-east-1, on-demand, defaults)
 
 Head node ~$0.04/hr + EBS ~$0.01/hr while the cluster exists; compute ~$0.085/hr per c5.large
-**only while jobs run**. A full boot → run → destroy session costs well under $1; an idle
+**while jobs run, and for about 10 idle minutes after**. A full boot → run → destroy session costs well under $1; an idle
 forgotten cluster ~$1.30/day. End every session with `hpcctl destroy` — recreating takes
 ~15 minutes and is deterministic from `.env`.
 

@@ -26,6 +26,6 @@ emit(
     Graph(
         layer,
         dag_id="reduction-tree-001",
-        description="64-leaf multiply/add tournament; width halves per level, transfers grow",
+        description="64-leaf multiply/add tournament of 512 KiB tensors; width halves per level",
     )
 )

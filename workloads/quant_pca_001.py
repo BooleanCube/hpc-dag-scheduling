@@ -10,7 +10,7 @@ with the panel, so the panel never has to be gathered.
 What it stresses: wide phases separated by narrow synchronization points. Each iteration
 multiplies every block by a small basis, reduces the results to one matrix, multiplies every block
 again, reduces to a (32,32) system, factors it, and broadcasts the factor back. Nothing in the
-next phase can start before the reduction before it ends. Every task that touches a panel block
+next phase can start before the reduction before it ends. Every product with a panel block
 needs all 16 MiB of it and produces far less, and the same blocks are used in every iteration.
 
 Suggested: -n 1, 2, 4, 8.

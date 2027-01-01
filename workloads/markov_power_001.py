@@ -2,12 +2,12 @@
 
 Size class: tiny graph (14 nodes), (512,512) matrices (2 MiB / 1 MiB).
 
-What it measures: the hard scaling FLOOR. matpow expands by binary exponentiation into five
-strictly sequential (512,512) matmuls — there is no parallelism to find inside a chain, and
-the two dtype variants are the only concurrent work. Adding instances beyond 2 CANNOT help;
-a scheduler that moves a chain's intermediate between ranks only adds a 2 MiB transfer per
-hop to a critical path. Expect flat runtimes across -n; any slope is scheduler-inflicted.
-Real-world analogue: Markov-chain steady-state estimation, graph reachability powers.
+What it measures: the hard scaling FLOOR. matpow expands by binary exponentiation into five strictly
+sequential (512,512) matmuls — there is no parallelism to find inside a chain, and the two dtype
+variants are the only concurrent work. Adding instances beyond 2 CANNOT help; a scheduler that moves
+a chain's intermediate between ranks only adds a 2 MiB transfer per hop to a critical path. Expect
+flat runtimes from -n 2 upwards; any slope there is scheduler-inflicted. Real-world analogue:
+Markov-chain steady-state estimation, graph reachability powers.
 
 Suggested: -n 1, 2, 4 (the 4-instance run should match the 2-instance run).
 """

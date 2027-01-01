@@ -27,13 +27,15 @@ This library turns mathematics written in Python into a graph of operations that
 Save this as `workloads/my_first_001.py`:
 
 ```python
+"""my-first-001: value a portfolio on every date. Suggested: -n 1, 2."""
+
 from frontend import Graph, emit, init
 
 prices = init((1000, 50), seed=1)  # 1000 dates by 50 assets
 weights = init((50, 1), seed=2)
 value = prices @ weights  # a node with two incoming edges
 
-emit(Graph([value], dag_id="my-first-001"))
+emit(Graph([value], dag_id="my-first-001", description="value of one portfolio on every date"))
 ```
 
 ```bash
@@ -42,7 +44,8 @@ uv run hpcctl submit workloads/my_first_001.py --validate-only        # check it
 uv run hpcctl submit workloads/my_first_001.py -n 4                   # run it on 4 machines
 ```
 
-A script builds nodes, puts the results in a `Graph`, and ends with one `emit`. Every example below
+A script builds nodes, puts the results in a `Graph`, and ends with one `emit`. The tests check every
+script in `workloads/`, and ask for the docstring, the description and a matching `dag_id`. Every example below
 continues from these inputs:
 
 ```python
@@ -139,18 +142,18 @@ One node each. These, `init` and the operators are all that the engine has to im
 | --- | --- | --- |
 | `absolute(x)`, `sign(x)` | Absolute value; −1, 0 or 1 | 2, 6 |
 | `maximum(a, b)`, `minimum(a, b)` | Larger or smaller; `b` may be a number | 7, 8 (+3) |
-| `clip(x, low, high)` | Limit to a range | 21 |
+| `clip(x, low, high)` | Limit to a range, to within rounding | 21 |
 | `greater(a, b)` | 1 where `a > b`, else 0; `b` may be a number | 11 (+1) |
 | `where(condition, a, b)` | Choose by a condition of zeros and ones | 4 |
 | `floor(x)` | Round down | 3 |
 | `exp(x)`, `log(x)` | Exponential, natural logarithm | 41, 33 |
 | `power(x, p)` | Any real power of positive numbers | 75 |
-| `sin(x)`, `cos(x)` | For angles of any size | 45, 45 |
+| `sin(x)`, `cos(x)` | Any angle; the error grows with it, to about 1e-7 at 1e9 | 45, 45 |
 | `sinh(x)`, `cosh(x)`, `tanh(x)` | Hyperbolic functions | 47, 46, 74 |
 | `sigmoid(x)` | Logistic function | 69 |
 | `normal_pdf(x)`, `normal_cdf(x)` | Standard normal density and distribution | 65, 108 |
 | `powmod(x, n, m)` | Exact integer power modulo `m` | at most 4·log₂ n + 1 |
-| `maclaurin("sin", x, terms)` | Raw power series, accurate only near 0 | 3·terms − 1, or − 2 for `exp` |
+| `maclaurin("sin", x, terms)` | Raw power series, accurate only near 0 | 3·terms − 1, or − 2 for `exp` (from 2 terms) |
 
 ### Totals and order statistics
 
@@ -176,7 +179,7 @@ One node each. These, `init` and the operators are all that the engine has to im
 | `norm(x)` | Euclidean or Frobenius norm | 4 or 6 |
 | `regress(x, y, penalty=0, weights=None)` | Least squares, ridge or weighted regression | 9 (12 weighted) |
 | `qr(x)` | Orthonormal columns and an upper triangle | 6 |
-| `leading_eigenvectors(a, count, seed=...)` | Largest eigenvectors of a symmetric matrix, as in PCA | 6 per iteration + 6 |
+| `leading_eigenvectors(a, count, seed=...)` | Eigenvectors of the largest eigenvalues of a positive-semidefinite matrix, such as a covariance | 6 per iteration + 6 |
 
 ### Time series
 
@@ -187,10 +190,10 @@ count of `rolling_sum`, and `D` is ⌈log₂ rows⌉.
 | --- | --- | --- |
 | `delta(x, n)`, `pct_change(x, n)`, `log_returns(x, n)` | Changes over `n` rows; `n` fewer rows | 4, 6, 37 |
 | `rolling_sum(x, w)`, `rolling_mean(x, w)` | Every window of `w` rows; `w − 1` fewer rows | R ≤ 5·log₂ w + 1, R + 1 |
-| `rolling_var(x, w)`, `rolling_std(x, w)` | Spread within the window | 2R + 6, 2R + 10 |
-| `rolling_zscore(x, w)` | Distance from the window's mean | 3R + 15 |
-| `rolling_cov(x, y, w)`, `rolling_corr(x, y, w)` | Movement together | 3R + 7, 5R + 21 |
-| `rolling_beta(y, x, w)` | Slope of `y` on `x` | 5R + 17 |
+| `rolling_var(x, w)`, `rolling_std(x, w)` | Spread within the window | 2R + 13, 2R + 17 |
+| `rolling_zscore(x, w)` | Distance from the window's mean | 2R + 21 |
+| `rolling_cov(x, y, w)`, `rolling_corr(x, y, w)` | Movement together | 3R + 17, 5R + 41 |
+| `rolling_beta(y, x, w)` | Slope of `y` on `x` | 4R + 28 |
 | `rolling_max(x, w)`, `rolling_min(x, w)` | Extremes | 9, 10 per ⌈log₂ w⌉ |
 | `rolling_weighted_sum(x, weights)` | Filter or convolution | 3·count − 1 |
 | `cumulative_sum(x)`, `cumulative_product(x)` | Totals so far | 5D, 5D |
@@ -208,10 +211,10 @@ A panel has one row per date and one column per asset.
 | --- | --- | --- |
 | `zscore(panel)` | Mean 0 and deviation 1 on every date | 18 |
 | `winsorize(panel, tail)` | Extremes pulled in to a quantile | 30 |
-| `neutralize(panel, exposures)` | What the exposures do not explain | 14 |
+| `neutralize(panel, exposures)` | What the exposures do not explain | 24 |
 | `dollar_neutral_weights(signal)` | Positions that sum to 0 | 17 |
-| `corr(x, y, axis=0)` | Correlation of matching columns, or rows | 31 |
-| `information_coefficient(signal, returns)` | Rank correlation on every date | 33 |
+| `corr(x, y, axis=0)` | Correlation of matching columns, or rows | 36 |
+| `information_coefficient(signal, returns)` | Rank correlation on every date. Ties count in column order | 38 |
 
 ### Portfolios and risk
 
@@ -223,7 +226,7 @@ A panel has one row per date and one column per asset.
 | `mean_variance_weights(cov, forecast)` | Best trade-off of return and risk | 4 |
 | `portfolio_volatility(weights, cov)` | Standard deviation of its return | 4 |
 | `sharpe_ratio(returns)` | Annualized | 17 |
-| `drawdown(returns)`, `max_drawdown(returns)` | Loss since the highest value | 16D + 7, 16D + 9 |
+| `drawdown(returns)`, `max_drawdown(returns)` | Loss since the highest value, or since the start | 16D + 17, 16D + 19 |
 | `value_at_risk(profits, level)` | Loss exceeded in 1 − level of cases | 7 |
 | `expected_shortfall(profits, level)` | Average of the worst cases | 5 |
 
@@ -358,9 +361,17 @@ negative number, and a matrix that is not positive-definite.
 - **`gram(x)` is not always positive-definite.** With fewer rows than columns it never is. Use
   `gram(x) + eye(n) * 0.01`, or `regress` with a `penalty`.
 - **Guard your own divisions**: `a / sqrt(variance + 1e-12)`. Library functions with an `epsilon`
-  argument already do this. Raise `epsilon` if your data is much larger than 1.
+  argument already do this.
+- **Very small or large data needs a different `epsilon`.** The default, 1e-12, is added to variances,
+  so it suits data that varies by about 1e-4 or more. Multiply smaller data first, or results shrink
+  toward 0 without an error. Raise `epsilon` for data that spreads over thousands, and for `float32`.
+- **`float32` has about 7 digits**, and `exp`, `log` and what is built on them lose one or two. For
+  `float32` prices, `pct_change` is far more accurate than `log_returns`.
+- **`clip`, `sigmoid`, `tanh` and the normal functions need inputs below about 1e15** in size (1e6 for
+  `float32`). `clip` can also miss a limit by a rounding error, so guard a `sqrt` that follows it.
 - **`x ** 0` is a constant**, so `x` disappears from the graph.
-- **`exp` loses accuracy** beyond about ±30, and is wrong beyond about ±64.
+- **`exp` loses accuracy** beyond about ±30: its relative error is 3e-7 at ±64 and 1e-4 at ±100, and
+  soon after that the result is useless.
 - **NumPy arrays cannot be mixed with nodes.** Inputs are seeds, not data.
 
 ## What the library cannot express

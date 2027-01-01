@@ -1,6 +1,6 @@
 """quant-research-day-001 — from raw fields to a simulated profit, end to end.
 
-Size class: large graph (3,216 nodes), (1024,256) panels in blocks of 0.5 MiB.
+Size class: large graph (3,696 nodes), (1024,256) panels in blocks of 0.5 MiB.
 
 What it represents: one full research pass. Six signals are built from four fields, combined with
 weights fitted to next-day returns on the first half of the sample, and traded on the second half
@@ -13,7 +13,8 @@ A trade on date d is decided from signals known at d - 1 and earns the return of
 What it stresses: phases with different shapes in one graph. Signal construction is wide and
 irregular, with all-to-all exchanges between date and asset layouts. The fit is many small
 reductions meeting in a single (6,6) solve that everything downstream waits for. The simulation is
-a sequential chain, because each day's holdings depend on the previous ones.
+a sequential chain, because each trade's holdings depend on the previous ones.
+Trades happen every 32 dates, and only the returns of those dates are scored.
 
 Suggested: -n 1, 2, 4, 8.
 """

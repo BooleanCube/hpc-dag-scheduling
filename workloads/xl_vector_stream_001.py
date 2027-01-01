@@ -3,7 +3,7 @@
 Size class: medium graph (49 nodes), (2097152,) vectors (16 MiB each).
 
 What it measures: the large-VECTOR end of the spectrum (the matrix cases stress FLOPs; these
-elementwise pipelines stress memory bandwidth — roughly one byte moved per FLOP executed).
+elementwise pipelines stress memory bandwidth — roughly 13 bytes read or written per FLOP).
 Eight independent streams each run scale, add, and mod passes over a 16 MiB vector before
 contracting against a shared weight vector. Streams are identical, so this doubles as a
 bandwidth-fairness case; but unlike compute-bound clones, co-scheduling two streams on one

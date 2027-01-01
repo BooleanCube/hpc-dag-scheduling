@@ -29,8 +29,10 @@ the contract below, the build layout, and every `hpcctl` default stay valid.
 ## What the engine must NOT do
 
 Logical DAG validation. Shapes, ranks, acyclicity, and initialisation are fully checked by
-`/frontend` at build time and again by `hpcctl submit` against the schema — a DAG with a logic
-error never reaches the engine, by project contract. The engine owns only **runtime physics**:
+`/frontend` at build time. `hpcctl submit` then checks the document itself: that it follows the
+schema, and that every reference leads to an earlier node. It cannot tell whether the shapes of a
+hand-written file fit together. A DAG built with `/frontend` never has a logic error, by project
+contract. The engine owns only **runtime physics**:
 
 - out of memory, MPI deadlocks and communication failures,
 - schema *parsing* failures (malformed or version-mismatched JSON),

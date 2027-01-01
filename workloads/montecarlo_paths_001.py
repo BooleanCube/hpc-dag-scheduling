@@ -3,7 +3,7 @@
 Size class: large graph (384 nodes), (8192,) path vectors (64 KiB each), rank-0 outputs.
 
 What it measures: throughput fairness on an embarrassingly parallel ensemble whose branches
-are identical IN DISTRIBUTION but not in instruction stream (each path runs a cosh series,
+run identical operations on different random data (each path runs a cosh series,
 a modular fold, then contracts to a scalar against a shared weight vector). With 24 equal
 branches over 2, 3, or 4 instances the ideal split is exact, so ANY makespan spread across
 ranks is scheduler noise — this is the fairness yardstick the trap cases are judged against.

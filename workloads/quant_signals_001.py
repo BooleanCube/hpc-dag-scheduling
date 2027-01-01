@@ -1,6 +1,6 @@
 """quant-signals-001 — eight formulaic signals over four fields.
 
-Size class: large graph (3,452 nodes), (1024,384) panels in blocks of 0.75 MiB.
+Size class: large graph (4,092 nodes), (1024,384) panels in blocks of 0.75 MiB.
 
 What it represents: a signal library. Formulaic signals combine a time-series step, such as a
 rolling correlation down each asset's history, with a cross-sectional step, such as ranking all

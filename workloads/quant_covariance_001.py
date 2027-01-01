@@ -4,8 +4,8 @@ Size class: medium graph (192 nodes), (1024,1024) matrices, 8 MiB each.
 
 What it represents: covariance estimation. A risk desk weights recent returns more heavily than
 old ones, and keeps several half-lives because short ones react quickly and long ones are stable.
-Each estimate is then shrunk halfway toward a factor model, B F B' plus a diagonal, which is well
-conditioned even when the sample estimate is not.
+Each estimate is then shrunk halfway toward a factor model, B F B' plus a diagonal, which is
+positive-definite even when the sample estimate is singular.
 
 What it stresses: shared products followed by overlapping reductions. The panel is split into 16
 time blocks, and each block's Gram matrix is computed once. All four half-lives then reduce the

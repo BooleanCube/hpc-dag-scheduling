@@ -2,14 +2,14 @@
 
 Size class: tiny graph (8 nodes), (2048,2048) matrices (32 MiB each, ~17 GFLOP per matmul).
 
-What it measures: the memory/bandwidth-bound end of the spectrum, opposite of xs-swarm-001.
-Two sequential 2048-cube matmuls followed by elementwise post-processing leave the scheduler
-with almost no decisions — which is the point: the graph fits in one screen, the tensors do
-not fit in cache, and the makespan is arithmetic plus any transfer the scheduler is careless
-enough to introduce. One avoidable 32 MiB hop between ranks is directly legible in the
-runtime. Also the first case to watch on memory: peak live set is a few hundred MiB, real
-pressure on a c5.large. Compare against markov-power-001 (same shape of chain, 64x less data
-per node) to separate compute floors from bandwidth floors.
+What it measures: the memory/bandwidth-bound end of the spectrum, opposite of xs-swarm-001. Two
+sequential 2048-cube matmuls followed by elementwise post-processing leave the scheduler with almost
+no decisions — which is the point: the graph fits in one screen, the tensors do not fit in cache,
+and the makespan is arithmetic plus any transfer the scheduler is careless enough to introduce. One
+avoidable 32 MiB hop between ranks is directly legible in the runtime. Also the first case to watch
+on memory: the eight tensors take 256 MiB if none is freed, and 128 MiB at the peak if each is freed
+after its last use. Compare against markov-power-001 (chains of matmuls too, with 16x less data per
+float64 node) to separate compute floors from bandwidth floors.
 
 Suggested: -n 1, 2 (there is nothing for a third instance to do; verify the scheduler agrees).
 """

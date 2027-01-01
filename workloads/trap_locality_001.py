@@ -3,13 +3,12 @@
 Size class: medium graph (144 nodes), (512,512) matrices (2 MiB each) crossing every edge.
 
 What it measures: communication scheduling when locality is impossible. Stage 1 builds eight
-independent 2 MiB producer tensors. Stage 2 has eight consumers, and EVERY consumer combines
-scaled copies of ALL EIGHT producers — an 8x8 bipartite shuffle. A locality-greedy scheduler
-that parks each consumer next to "its" producer still owes seven remote operands per
-consumer; there is no clever placement, only good *overlap* (starting transfers early,
-pipelining the reduction while data arrives). Schedulers that win here win on communication
-scheduling, not placement luck. Compare -n 1 (zero transfers) against -n 4 to price the
-shuffle itself.
+independent 2 MiB producer tensors. Stage 2 has eight consumers, and EVERY consumer combines scaled
+copies of ALL EIGHT producers — an 8x8 bipartite shuffle. A locality-greedy scheduler that parks
+each consumer next to "its" producer still owes four remote operands per consumer at -n 2 and six at
+-n 4; there is no clever placement, only good *overlap* (starting transfers early, pipelining the
+reduction while data arrives). Schedulers that win here win on communication scheduling, not
+placement luck. Compare -n 1 (zero transfers) against -n 4 to price the shuffle itself.
 
 Suggested: -n 1, 2, 4.
 """

@@ -8,8 +8,9 @@ loss distribution is summarised by two numbers: the 99% VaR, which is the loss e
 scenarios, and the expected shortfall, which is the average loss in that worst 1%.
 
 What it stresses: one broadcast, wide independent work, and one gather. A single small
-factorization must finish before anything else can start, and all 32 blocks need its result. The
-blocks are identical in cost and share no other edges. Their results are 32 KiB each, gathered
+factorization must finish before any block can use its random draws, and all 32 blocks need its
+result. The blocks are identical in cost, and share only that factor, the gamma, the delta and a
+vector of ones. Their results are 32 KiB each, gathered
 into one vector for a global sort that no block can begin early.
 
 Suggested: -n 1, 2, 4, 8.

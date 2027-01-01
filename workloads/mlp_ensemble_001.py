@@ -1,6 +1,6 @@
 """mlp-ensemble-001 — six MLP forward passes sharing one input batch.
 
-Size class: large graph (223 nodes), (128,784) shared input, per-member 2-3 MiB weights.
+Size class: large graph (223 nodes), (128,784) shared input, 1.7 MiB of weights per member.
 
 What it measures: shared-source fan-out at realistic scale — the deep-ensemble / multi-head
 serving pattern. One input tensor feeds six structurally identical but independently seeded

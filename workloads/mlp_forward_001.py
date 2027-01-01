@@ -2,14 +2,13 @@
 
 Size class: medium graph (54 nodes), realistic ML tensor shapes ((256,784) input, 1.5 MiB).
 
-What it measures: the layer-pipeline pattern that dominates real inference workloads. Layers
-are strictly sequential (each matmul consumes the previous activation), but *within* a layer
-the sin() activation expands into a wide Maclaurin subgraph of elementwise ops that IS
-parallelizable. So the parallelism profile oscillates: narrow (matmul) → wide (activation) →
-narrow — a scheduler must repeatedly fan work out and gather it back without letting the
-activation cloud drift away from the tensor it feeds. Biases are init tensors of the
-activation shape (the wire format has no broadcasting, exactly like a fused/pre-tiled
-runtime would see it).
+What it measures: the layer-pipeline pattern that dominates real inference workloads. Layers are
+strictly sequential (each matmul consumes the previous activation), but *within* a layer the sin()
+activation expands into an 11-node Maclaurin subgraph of elementwise ops, up to 3 of which can run
+at once. So the parallelism profile oscillates: 1 (matmul) → 3 (activation) → 1 — a scheduler must
+repeatedly fan work out and gather it back without letting the activation cloud drift away from the
+tensor it feeds. Biases are init tensors of the activation shape (the wire format has no
+broadcasting, exactly like a fused/pre-tiled runtime would see it).
 
 Suggested: -n 1, 2, 4 (limited scaling is EXPECTED; measure where it saturates).
 """
@@ -30,6 +29,6 @@ emit(
     Graph(
         [x],
         dag_id="mlp-forward-001",
-        description="4-layer MLP forward pass; alternating narrow matmuls and wide activations",
+        description="4-layer MLP forward pass; alternating matmuls and activation subgraphs",
     )
 )

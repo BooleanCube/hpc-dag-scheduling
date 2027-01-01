@@ -36,22 +36,22 @@ so traces, Slurm logs, and `results/<job id>/` artifacts correlate by name.
 
 | Workload | Defeats | How |
 | ---- | ------- | --- |
-| `wide_skewed_001` | cost-blind balancing | independent chains spanning ~4000x in cost |
+| `wide_skewed_001` | cost-blind balancing | independent chains spanning ~260,000x in cost |
 | `trap_critical_path_001` | greedy ready-first | expensive 8-deep spine under 40 cheap distractors |
 | `trap_locality_001` | locality-greedy | 8x8 all-to-all shuffle; no placement is local |
 | `trap_roundrobin_001` | index-mod-N assignment | heavy/light interleaved so parity classes collide |
 | `imbalanced_diamond_001` | FIFO / no upward-rank | diamond arms differing 12x in depth |
 | `butterfly_shuffle_001` | static clustering | FFT butterflies re-pair lanes every stage |
 | `dtype_cost_skew_001` | shape-only cost models | identical shapes, half float32 half float64 |
-| `nbody_lite_001` | eager distribution | hundreds of 24-byte ops; any transfer is a loss |
+| `nbody_lite_001` | eager distribution | 127 ops on 24-byte tensors; any transfer is a loss |
 
 ### Real-world shapes
 
 | Workload | Analogue | Structure |
 | ---- | -------- | --------- |
-| `mlp_forward_001` | model inference | sequential layers with wide activation subgraphs |
+| `mlp_forward_001` | model inference | sequential layers with small activation subgraphs |
 | `mlp_ensemble_001` | deep ensembles / serving | 6 heavy pipelines off one shared input |
-| `poly_features_001` | feature engineering | shared source, geometrically growing branches |
+| `poly_features_001` | feature engineering | shared source, branches of unequal cost |
 | `fourier_approx_001` | signal processing | 8 medium harmonic subgraphs + weighted reduce |
 | `markov_power_001` | Markov steady-state | strictly sequential matpow chains (scaling floor) |
 | `pagerank_lite_001` | PageRank / iterative solvers | 12 iterations against one hot 32 MiB matrix |
@@ -78,13 +78,13 @@ graph. Flops are the sum of the `est_flops` hints: an operation count, not a tim
 | ---- | ---------- | --------- | ----- | ---------- |
 | `quant_covariance_001` | covariance at four half-lives | shared products, then overlapping reductions of full-size matrices | 192 | 3.5e10 |
 | `quant_xsection_001` | daily cross-sectional regressions | hundreds of independent tiny pipelines, then one gather | 3,335 | 5.9e8 |
-| `quant_signals_001` | a library of formulaic signals | irregular, high fan-out, repeated all-to-all exchanges | 3,452 | 3.7e8 |
-| `quant_ridge_sweep_001` | walk-forward ridge regression | large shared hubs feeding many solves | 1,035 | 1.3e10 |
-| `quant_cholesky_001` | a tiled mean-variance solve | wide early, narrow late, with a dominant critical path | 607 | 2.3e10 |
+| `quant_signals_001` | a library of formulaic signals | irregular, high fan-out, repeated all-to-all exchanges | 4,092 | 4.3e8 |
+| `quant_ridge_sweep_001` | walk-forward ridge regression | large shared hubs feeding many solves | 1,155 | 1.3e10 |
+| `quant_cholesky_001` | a tiled mean-variance solve | wide early, narrow late, with a long critical path | 607 | 2.3e10 |
 | `quant_montecarlo_var_001` | portfolio loss simulation | one broadcast, wide independent work, one gather and a global sort | 313 | 3.5e10 |
 | `quant_pca_001` | statistical factors | wide phases separated by narrow synchronization points | 324 | 1.0e10 |
 | `quant_kalman_001` | a bank of Kalman filters | long independent chains of tiny tasks | 5,108 | 6.2e7 |
-| `quant_research_day_001` | the whole pipeline, fields to profit | phases with different shapes, ending in a sequential chain | 3,216 | 2.7e8 |
+| `quant_research_day_001` | the whole pipeline, fields to profit | phases with different shapes, ending in a sequential chain | 3,696 | 3.0e8 |
 
 Each of these scripts defines `build(...)`, whose default arguments are the full size, and calls
 `emit(build())` only when run as a script. `frontend/tests/test_quant_workloads.py` uses that to
@@ -94,10 +94,10 @@ build small versions and compare them with independent NumPy calculations.
 
 - **Ideal-bound cases** (`straggler_tail_001`, `wide_uniform_001`, `montecarlo_paths_001`)
   have computable optimal makespans — report measured/ideal ratios, not raw seconds.
-- **Floor cases** (`micro_chain_001`, `markov_power_001`, `xl_dense_chain_001`) must be flat
-  across `-n`; any slope is scheduler-inflicted overhead.
+- **Floor cases** (`micro_chain_001`, `xl_dense_chain_001`) must be flat across `-n`; any slope is
+  scheduler-inflicted overhead. `markov_power_001` has two chains, so it must be flat from `-n 2`.
 - **Trap cases** are diagnosed by *contrast* with their control twin: `wide_skewed_001` vs
-  `wide_uniform_001` isolates cost-awareness; `trap_roundrobin_001` at `-n 2` vs `-n 3`
+  `wide_uniform_001` probes cost-awareness; `trap_roundrobin_001` at `-n 2` vs `-n 3`
   isolates index-based assignment; `dtype_cost_skew_001` isolates dtype-blind cost models.
 - Every case is bit-deterministic (fixed seeds), so runtime differences between runs of the
   same case at the same `-n` are noise + scheduling, never workload variance.

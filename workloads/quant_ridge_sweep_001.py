@@ -1,16 +1,16 @@
 """quant-ridge-sweep-001 — walk-forward ridge regression over a penalty grid.
 
-Size class: large graph (1,035 nodes), (2048,512) feature blocks, 8 MiB each.
+Size class: large graph (1,155 nodes), (2048,512) feature blocks, 8 MiB each.
 
 What it represents: choosing a regularization strength without using future data. Each fold trains
 on eight consecutive time blocks and is scored on the block that follows, by the correlation
 between prediction and outcome. The score of each penalty is its mean over the folds.
 
-What it stresses: a few large shared hubs feeding many solves. The expensive products are
-computed once per block and reused by every fold whose window covers that block. Each fold's
-summed system is then a single node consumed by all six penalties, so the graph narrows to four
-hubs before widening to 24 independent factorizations of (512,512) systems. Scoring adds a long
-tail of tiny nodes to every branch.
+What it stresses: a few large shared hubs feeding many solves. The expensive products are computed
+once per block and reused by every fold whose window covers that block. Each fold's summed system is
+then a pair of nodes consumed by all six penalties, so the graph narrows to four pairs of hubs
+before widening to 24 independent factorizations of (512,512) systems. Scoring adds a long tail of
+tiny nodes to every branch.
 
 Suggested: -n 1, 2, 4, 8.
 """

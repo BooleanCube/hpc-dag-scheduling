@@ -8,7 +8,7 @@ subchain (the number-theoretic workload shape: RSA-style exponentiation, hash re
 Twelve lanes run in parallel, but no lane can be split, so the right schedule assigns whole
 lanes to ranks and never migrates one mid-chain (each hop ships 128 KiB onto a serial
 dependency path). With 12 lanes at -n 4 the packing is exact; the case pairs with
-straggler-tail-001 (which makes packing inexact) and markov-power-001 (one lane, no width).
+straggler-tail-001 (which makes packing inexact) and markov-power-001 (two lanes, almost no width).
 
 Suggested: -n 2, 3, 4.
 """

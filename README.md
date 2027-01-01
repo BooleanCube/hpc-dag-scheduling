@@ -423,13 +423,17 @@ Leave these variables unset:
 
 All other variables have working defaults, documented in [`.env.example`](hpcctl/.env.example).
 
-Load the configuration once in **each new terminal**, then validate it:
+Remove the `# ` in front of the three variables that are commented out. Load the configuration once in
+**each new terminal**, then validate it:
 
 ```bash
 set -a && . hpcctl/.env && set +a
 aws sts get-caller-identity
 uv run hpcctl boot --dry-run --strict
 ```
+
+The last command fails if a required variable is still unset. It cannot tell whether AWS accepts the
+values.
 
 The file is never loaded automatically, because the tool can incur costs.
 

@@ -3,11 +3,12 @@
 Size class: medium graph (191 nodes), medium tensors ((128,128) matrices, 128 KiB each).
 
 What it measures: this is the deliberate CONTROL case in which naive schedulers are supposed
-to look good. Thirty-two independent 4-node chains of identical cost become ready at once;
+to look good. Thirty-two independent 5-node chains of identical cost become ready at once;
 round-robin achieves a perfect balance by construction and locality-greedy keeps each chain
 on one rank. A cost-aware scheduler must *match* them here — if it loses on the uniform case,
 its wins on the skewed cases are buying imbalance insurance with real overhead. Compare
-directly against wide-skewed-001, which differs only in the cost distribution.
+against wide-skewed-001, whose independent chains differ widely in cost. (That graph also has two
+matmuls per chain and no final reduction.)
 
 Suggested: -n 2, 4 (speedup should be near-linear to 4).
 """
