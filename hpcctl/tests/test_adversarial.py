@@ -143,8 +143,10 @@ class TestNoHardcodedCredentials:
             env=blank_env(HPCCTL_RUN_DIR=str(tmp_path / "run"), **LIVE_ENV),
         )
         assert result.exit_code == ExitCode.OK
+        # The output names local files, and a checkout's own path may well contain 12 digits.
+        printed = result.stdout.replace(str(tmp_path), "").replace(str(SRC.parents[1]), "")
         for pattern in (r"AKIA", r"-----BEGIN", r"\barn:aws:", r"\b\d{12}\b"):
-            assert not re.search(pattern, result.stdout)
+            assert not re.search(pattern, printed)
 
     def test_ssh_key_contents_are_never_printed(self, runner: CliRunner, tmp_path: Path) -> None:
         """Only the key's path may appear; its bytes must not."""
@@ -1099,7 +1101,7 @@ class TestJobNameValidationRegression:
     def test_the_pattern_matches_the_contract_pattern_for_dag_id(self, schema_path: Path) -> None:
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
         assert (
-            JOB_NAME_PATTERN.pattern
+            rf"^{JOB_NAME_PATTERN.pattern}$(?!\n)"
             == schema["$defs"]["metadata"]["properties"]["dag_id"]["pattern"]
         )
 

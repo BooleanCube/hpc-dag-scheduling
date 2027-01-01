@@ -16,6 +16,12 @@ TIMEOUTS = ("ConnectTimeout=15", "ServerAliveInterval=15", "ServerAliveCountMax=
 By default ``ssh`` can wait for hours on a connection that has silently died.
 """
 
+SSH_FAILED = 255
+"""Exit status of ``ssh`` and ``scp`` when the connection fails.
+
+Other values mean that the connection worked and the remote command, or the copy, did not.
+"""
+
 
 def ssh_options(settings: Settings) -> list[str]:
     """Return the options that ``ssh`` and ``scp`` share.

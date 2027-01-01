@@ -10,6 +10,7 @@ from hpcctl.commands.options import (
     resolve_dry_run,
 )
 from hpcctl.config import REQUIRED_TO_CREATE, load_settings
+from hpcctl.discovery import expect_discovery
 from hpcctl.external import require_tools, run
 from hpcctl.generators.bootstrap import (
     bootstrap_digest,
@@ -53,7 +54,7 @@ def boot(
         _print_plan(script, config_text, upload, create, digest=digest, url=url, raw=raw)
         if not raw:
             console.render_notice(f"artifacts written to {target}")
-            console.render_placeholder_warning(settings)
+            console.render_placeholder_warning(expect_discovery(settings))
         return
 
     # Order matters: each step is a precondition for the next.
@@ -63,7 +64,7 @@ def boot(
     console.render_notice(f"creating cluster {settings.cluster_name!r} in {settings.region}")
     completed = run(create)
     if completed.stdout:
-        console.out().print(completed.stdout.strip())
+        console.out().print(completed.stdout.strip(), markup=False)
     console.render_notice("cluster creation is asynchronous; poll it with 'hpcctl status'")
 
 

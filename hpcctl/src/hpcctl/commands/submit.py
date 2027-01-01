@@ -2,6 +2,7 @@
 
 import dataclasses
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -10,18 +11,18 @@ import typer
 
 from hpcctl import console
 from hpcctl.commands.options import DryRunOption, RawOption, StrictOption, resolve_dry_run
-from hpcctl.config import REQUIRED_TO_USE, Settings, load_settings
+from hpcctl.config import REQUIRED_TO_USE, TIME_LIMIT_PATTERN, Settings, checked, load_settings
 from hpcctl.discovery import resolve_head_node
 from hpcctl.errors import ExternalCommandError, InvalidConfigError
 from hpcctl.external import require_tools, run
 from hpcctl.generators.sbatch import remote_dag_path, remote_sbatch_path, render_sbatch
-from hpcctl.remote import scp_to_argv, ssh_argv
+from hpcctl.remote import SSH_FAILED, scp_to_argv, ssh_argv
 from hpcctl.validation import check_version_compatibility, load_schema, validate_dag_file
 
 JOB_ID_PATTERN = re.compile(r"Submitted batch job (\d+)")
 """Slurm's confirmation line, from which the job ID is extracted."""
 
-JOB_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+JOB_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 """Characters a job name may contain.
 
 Deliberately the same pattern the contract pins on ``metadata.dag_id``, since that is where a
@@ -106,7 +107,8 @@ def submit(
     settings = resolve_head_node(settings, dry_run=dry_run)
     effective = _with_overrides(settings, nodes=nodes, ntasks=ntasks, time_limit=time_limit)
     _checked_nodes(effective)
-    dag_remote = remote_dag_path(effective, dag.name)
+    # Named after the job, not the local file, whose name could break the script or a shell.
+    dag_remote = remote_dag_path(effective, f"{resolved_name}.json")
     script = render_sbatch(effective, dag_remote_path=dag_remote, job_name=resolved_name)
 
     effective.run_dir.mkdir(parents=True, exist_ok=True)
@@ -114,13 +116,13 @@ def submit(
     script_path.write_text(script, encoding="utf-8")
 
     script_remote = remote_sbatch_path(effective, resolved_name)
-    commands = [
+    staging = [
         # scp does not create directories, and the shared volume of a new cluster is empty.
         ssh_argv(effective, f"mkdir -p {effective.remote_dag_dir}"),
         scp_to_argv(effective, dag, dag_remote),
         scp_to_argv(effective, script_path, script_remote),
-        ssh_argv(effective, f"{effective.slurm_bin}/sbatch {script_remote}"),
     ]
+    sbatch = ssh_argv(effective, f"{effective.slurm_bin}/sbatch {script_remote}")
 
     if dry_run:
         if raw:
@@ -130,25 +132,55 @@ def submit(
         console.render_notice(f"artifact written to {script_path}")
         console.render_artifact(
             "staging and submission (bash)",
-            "\n".join(console.format_command(argv) for argv in commands),
+            "\n".join(console.format_command(argv) for argv in (*staging, sbatch)),
             "bash",
         )
         console.render_placeholder_warning(effective)
         return
 
     require_tools("scp", "ssh")
-    for argv in commands:
-        completed = run(argv)
+    for argv in staging:
+        run(argv)
+    job_id = _submitted_job_id(run(sbatch, check=False))
+    console.out().print(job_id)
+    console.render_notice(f"submitted job {job_id} as {resolved_name!r}")
+
+
+def _submitted_job_id(completed: subprocess.CompletedProcess[str]) -> str:
+    """Read the job ID that ``sbatch`` printed.
+
+    The ID counts even if the command failed afterwards: when the connection drops at the wrong
+    moment the job is queued all the same, and submitting it again would pay for it twice.
+
+    Args:
+        completed: The finished ``ssh ... sbatch`` command.
+
+    Returns:
+        The job ID.
+
+    Raises:
+        ExternalCommandError: If there is no job ID in the output.
+    """
     match = JOB_ID_PATTERN.search(completed.stdout)
-    if match is None:
-        raise ExternalCommandError(
-            "sbatch did not report a job ID",
-            returncode=completed.returncode,
-            stderr=completed.stdout + completed.stderr,
-            hint="Check the batch script and the queue name on the head node.",
-        )
-    console.out().print(match.group(1))
-    console.render_notice(f"submitted job {match.group(1)} as {resolved_name!r}")
+    if match is not None:
+        if completed.returncode != 0:
+            console.render_warning(
+                f"the connection failed after job {match.group(1)} was submitted: "
+                f"{completed.stderr.strip()}"
+            )
+        return match.group(1)
+    if completed.returncode == SSH_FAILED:
+        message = "the connection failed while submitting, so the job may or may not be queued"
+        hint = "Check 'hpcctl status' before submitting again, or you may pay for it twice."
+    else:
+        message = f"sbatch did not report a job ID (exit status {completed.returncode})"
+        hint = "Check the batch script and the queue name on the head node."
+    raise ExternalCommandError(
+        message,
+        returncode=completed.returncode,
+        stderr=(completed.stdout + completed.stderr).strip(),
+        hint=hint,
+    )
 
 
 def _compile_workload(script: Path, settings: Settings, *, raw: bool) -> Path:
@@ -179,6 +211,7 @@ def _compile_workload(script: Path, settings: Settings, *, raw: bool) -> Path:
     """
     settings.run_dir.mkdir(parents=True, exist_ok=True)
     target = settings.run_dir / f"{script.stem}.json"
+    target.unlink(missing_ok=True)  # or a script that writes nothing would submit the last DAG
     run([sys.executable, str(script), str(target)])
     if not target.is_file():
         raise InvalidConfigError(
@@ -215,13 +248,20 @@ def _with_overrides(
 
     Returns:
         A new settings value; the original is frozen and untouched.
+
+    Raises:
+        InvalidConfigError: If ``time_limit`` is not in a form Slurm accepts.
     """
     effective_nodes = nodes if nodes is not None else settings.nodes
     return dataclasses.replace(
         settings,
         nodes=effective_nodes,
         ntasks=ntasks if ntasks is not None else effective_nodes + 1,
-        time_limit=time_limit if time_limit is not None else settings.time_limit,
+        time_limit=(
+            settings.time_limit
+            if time_limit is None
+            else checked("--time-limit", time_limit, TIME_LIMIT_PATTERN)
+        ),
     )
 
 
@@ -271,7 +311,7 @@ def _checked_job_name(name: str) -> str:
         InvalidConfigError: If the name is empty or contains anything outside
             ``[A-Za-z0-9_.-]``, or does not start with an alphanumeric.
     """
-    if not JOB_NAME_PATTERN.match(name):
+    if not JOB_NAME_PATTERN.fullmatch(name):
         raise InvalidConfigError(
             f"unusable job name {name!r}",
             hint=(

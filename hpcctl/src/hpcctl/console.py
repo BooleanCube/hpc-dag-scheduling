@@ -25,6 +25,7 @@ import sys
 from collections.abc import Sequence
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.rule import Rule
 from rich.syntax import Syntax
@@ -156,7 +157,7 @@ def render_notice(message: str) -> None:
     Args:
         message: Text to display.
     """
-    _stderr.print(f"[cyan]note[/cyan] {message}")
+    _stderr.print(f"[cyan]note[/cyan] {escape(message)}")
 
 
 def render_warning(message: str) -> None:
@@ -165,7 +166,7 @@ def render_warning(message: str) -> None:
     Args:
         message: Text to display.
     """
-    _stderr.print(f"[yellow]warning[/yellow] {message}")
+    _stderr.print(f"[yellow]warning[/yellow] {escape(message)}")
 
 
 def render_error(message: str, *, hint: str | None = None) -> None:
@@ -175,9 +176,9 @@ def render_error(message: str, *, hint: str | None = None) -> None:
         message: Text to display.
         hint: Optional actionable follow-up.
     """
-    _stderr.print(f"[red]error[/red] {message}")
+    _stderr.print(f"[red]error[/red] {escape(message)}")
     if hint:
-        _stderr.print(f"[dim]hint:[/dim] {hint}")
+        _stderr.print(f"[dim]hint:[/dim] {escape(hint)}")
 
 
 def new_table(title: str, *columns: str) -> Table:

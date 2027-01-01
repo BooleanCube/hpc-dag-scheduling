@@ -51,12 +51,13 @@ class Recorder:
         self.directory = directory
         self.log = log
 
-    def install(self, name: str, *, stdout: str = "", exit_code: int = 0) -> None:
+    def install(self, name: str, *, stdout: str = "", stderr: str = "", exit_code: int = 0) -> None:
         """Create one stand-in executable.
 
         Args:
             name: Executable name.
             stdout: Text the stand-in prints.
+            stderr: Text it prints to standard error.
             exit_code: Status the stand-in exits with.
         """
         path = self.directory / name
@@ -67,6 +68,7 @@ class Recorder:
             f'printf " %s" "$@" >> {shlex.quote(str(self.log))}\n'
             f'printf "\\n" >> {shlex.quote(str(self.log))}\n'
             f"printf '%s' {payload}\n"
+            f"printf '%s' {shlex.quote(stderr)} >&2\n"
             f"exit {exit_code}\n",
             encoding="utf-8",
         )
@@ -220,7 +222,7 @@ class TestStatusLive:
         assert "CREATE_COMPLETE" in result.stdout
 
     def test_an_empty_queue_is_reported_as_empty(self, runner: CliRunner, tools: Recorder) -> None:
-        tools.install("ssh", stdout="JOBID NAME STATE NODES TIME\n")
+        tools.install("ssh", stdout="JOBID STATE NODES TIME NAME\n")
         result = runner.invoke(app, ["status", "--execute"], env=blank_env(**LIVE_ENV))
         assert "<no jobs>" in result.stdout
         assert "dry-run" not in result.stdout
@@ -231,7 +233,7 @@ class TestStatusLive:
     def test_queue_rows_are_tabulated(self, runner: CliRunner, tools: Recorder) -> None:
         tools.install(
             "ssh",
-            stdout="JOBID NAME STATE NODES TIME\n42 bench-matmul RUNNING 2 00:01:15\n",
+            stdout="JOBID STATE NODES TIME NAME\n42 RUNNING 2 00:01:15 bench-matmul\n",
         )
         result = runner.invoke(app, ["status", "--execute"], env=blank_env(**LIVE_ENV))
         assert "bench-matmul" in result.stdout
@@ -439,7 +441,8 @@ class TestHeadNodeDiscovery:
     ) -> None:
         result = runner.invoke(app, ["status", "--execute"], env=blank_env(**self.ENV_WITHOUT_HOST))
         assert result.exit_code == 0, result.stderr
-        assert any("squeue" in line for line in tools.calls())
+        queue = next(line for line in tools.calls() if "squeue" in line)
+        assert "ubuntu@203.0.113.10" in queue
 
     def test_an_explicit_host_is_never_second_guessed(
         self, runner: CliRunner, tools: Recorder, build_dir: Path
@@ -503,3 +506,155 @@ class TestResultLive:
         """A healthy job may have an empty stderr and no result files; stdout alone is fine."""
         result = runner.invoke(app, ["result", "42", "--execute"], env=blank_env(**LIVE_ENV))
         assert result.exit_code == 0
+
+
+DROPPED = "Timeout, server 203.0.113.10 not responding."
+
+
+class TestLostConnections:
+    """What matters when a connection dies: is a job queued, and are the files complete?"""
+
+    def test_a_job_id_counts_even_if_the_connection_then_fails(
+        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+    ) -> None:
+        real = tools.directory / "ssh"
+        tools.install("ssh", stdout="Submitted batch job 77\n", stderr=DROPPED, exit_code=255)
+        # Only the submission fails: the mkdir before it must succeed.
+        script = real.read_text(encoding="utf-8")
+        real.write_text(script.replace("exit 255", '[[ "$*" == *mkdir* ]] || exit 255'), "utf-8")
+        result = runner.invoke(app, ["submit", str(valid_dag)], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.OK
+        assert "77" in result.stdout
+        assert "not responding" in result.stderr
+
+    def test_an_unknown_outcome_warns_against_submitting_twice(
+        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+    ) -> None:
+        real = tools.directory / "ssh"
+        tools.install("ssh", stderr=DROPPED, exit_code=255)
+        script = real.read_text(encoding="utf-8")
+        real.write_text(script.replace("exit 255", '[[ "$*" == *mkdir* ]] || exit 255'), "utf-8")
+        result = runner.invoke(app, ["submit", str(valid_dag)], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.COMMAND_FAILED
+        assert "may or may not be queued" in " ".join(result.stderr.split())
+        assert "hpcctl status" in result.stderr
+
+    def test_a_rejection_by_slurm_shows_the_reason(
+        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+    ) -> None:
+        real = tools.directory / "ssh"
+        tools.install("ssh", stderr="sbatch: error: invalid partition", exit_code=1)
+        script = real.read_text(encoding="utf-8")
+        real.write_text(script.replace("exit 1", '[[ "$*" == *mkdir* ]] || exit 1'), "utf-8")
+        result = runner.invoke(app, ["submit", str(valid_dag)], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.COMMAND_FAILED
+        assert "invalid partition" in result.stderr
+        assert "may or may not" not in result.stderr
+
+    def test_a_broken_download_is_an_error(self, runner: CliRunner, tools: Recorder) -> None:
+        tools.install("scp", stderr=DROPPED, exit_code=255)
+        result = runner.invoke(app, ["result", "5"], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.COMMAND_FAILED
+        assert "not responding" in result.stderr
+
+    def test_a_missing_file_is_only_a_warning_with_the_reason(
+        self, runner: CliRunner, tools: Recorder
+    ) -> None:
+        tools.install("scp", stderr="No such file or directory", exit_code=1)
+        result = runner.invoke(app, ["result", "5"], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.CLUSTER_STATE
+        assert "No such file" in result.stderr
+
+    def test_status_says_why_the_queue_is_unavailable(
+        self, runner: CliRunner, tools: Recorder
+    ) -> None:
+        tools.install("ssh", stderr="Permission denied (publickey).", exit_code=255)
+        result = runner.invoke(app, ["status"], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.OK
+        assert "Permission denied" in result.stderr
+
+    def test_discovery_says_why_it_failed(
+        self, runner: CliRunner, tools: Recorder, valid_dag: Path
+    ) -> None:
+        tools.install("pcluster", stderr="ExpiredToken", exit_code=1)
+        env = blank_env(**TestHeadNodeDiscovery.ENV_WITHOUT_HOST)
+        result = runner.invoke(app, ["submit", str(valid_dag)], env=env)
+        assert result.exit_code == ExitCode.CLUSTER_STATE
+        assert "ExpiredToken" in result.stderr
+
+
+class TestTextFromOutside:
+    """Square brackets mean styling to rich, so text that is not ours must be escaped."""
+
+    def test_errors_keep_their_brackets(self, runner: CliRunner, tmp_path: Path) -> None:
+        script = tmp_path / "bad.py"
+        script.write_text('raise ValueError("no [/shared/x] in [nodes]")', encoding="utf-8")
+        result = runner.invoke(app, ["submit", str(script), "--validate-only"], env=blank_env())
+        assert result.exit_code == ExitCode.COMMAND_FAILED
+        assert "no [/shared/x] in [nodes]" in result.stderr
+
+    def test_boot_succeeds_whatever_pcluster_prints(
+        self, runner: CliRunner, tools: Recorder
+    ) -> None:
+        tools.install("pcluster", stdout="ok [/x] [y]")
+        result = runner.invoke(app, ["boot"], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.OK
+        assert "ok [/x] [y]" in result.stdout
+
+    def test_job_names_with_spaces_and_brackets(self, runner: CliRunner, tools: Recorder) -> None:
+        tools.install("ssh", stdout="JOBID STATE NODES TIME NAME\n7 PENDING 2 0:00 my [/] job\n")
+        result = runner.invoke(app, ["status"], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.OK
+        assert "my [/] job" in result.stdout
+
+
+class TestSubmitHandlesFilesSafely:
+    def test_a_script_that_writes_nothing_does_not_submit_the_last_dag(
+        self, runner: CliRunner, tools: Recorder, valid_dag: Path, tmp_path: Path
+    ) -> None:
+        script = tmp_path / "wl.py"
+        copy = f"import shutil, sys; shutil.copy({str(valid_dag)!r}, sys.argv[1])"
+        script.write_text(copy, encoding="utf-8")
+        command = ["submit", str(script), "--validate-only"]
+        assert runner.invoke(app, command, env=blank_env()).exit_code == ExitCode.OK
+        script.write_text("pass", encoding="utf-8")
+        result = runner.invoke(app, command, env=blank_env())
+        assert result.exit_code == ExitCode.CONFIG
+        assert "wrote no DAG document" in result.stderr
+
+    def test_the_local_file_name_never_reaches_the_cluster(
+        self, runner: CliRunner, tools: Recorder, valid_dag: Path, tmp_path: Path
+    ) -> None:
+        odd = tmp_path / "a b;touch PWN.json"
+        odd.write_bytes(valid_dag.read_bytes())
+        result = runner.invoke(app, ["submit", str(odd)], env=blank_env(**LIVE_ENV))
+        assert result.exit_code == ExitCode.OK
+        assert any("203.0.113.10:/shared/dags/bench-matmul-001.json" in c for c in tools.calls())
+        batch = tmp_path / ".hpcctl-run" / "bench-matmul-001.sbatch.generated"
+        assert "PWN" not in batch.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize(
+        ("command", "extra"),
+        [
+            (["submit", "DAG", "--job-name", "x\n"], {}),
+            (["submit", "DAG", "--time-limit", "1\nid"], {}),
+            (["submit", "DAG"], {"HPCCTL_REMOTE_DAG_DIR": "/s/my dags;id"}),
+            (["submit", "DAG"], {"HPCCTL_SLURM_BIN": "/o p;id"}),
+            (["submit", "DAG"], {"HPCCTL_SSH_USER": "-oProxyCommand=id"}),
+            (["submit", "DAG"], {"HPCCTL_TIME_LIMIT": "soon"}),
+            (["result", "42\n"], {}),
+            (["result", "٤٢"], {}),
+        ],
+    )
+    def test_values_a_shell_would_misread_are_refused(
+        self,
+        runner: CliRunner,
+        tools: Recorder,
+        valid_dag: Path,
+        command: list[str],
+        extra: dict[str, str],
+    ) -> None:
+        argv = [str(valid_dag) if part == "DAG" else part for part in command]
+        result = runner.invoke(app, argv, env=blank_env(**LIVE_ENV, **extra))
+        assert result.exit_code == ExitCode.CONFIG
+        assert tools.calls() == []

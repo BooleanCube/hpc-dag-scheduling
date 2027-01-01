@@ -5,6 +5,7 @@ import json
 from typing import Annotated, Any
 
 import typer
+from rich.markup import escape
 from rich.table import Table
 
 from hpcctl import console
@@ -16,12 +17,14 @@ from hpcctl.config import (
     load_settings,
 )
 from hpcctl.discovery import describe_argv, head_node_address
-from hpcctl.errors import ClusterStateError, HpcctlError
+from hpcctl.errors import ClusterStateError, ExternalCommandError, HpcctlError
 from hpcctl.external import require_tools, run
 from hpcctl.remote import ssh_argv
 
-SQUEUE_FORMAT = "%i %j %T %D %M"
-"""``squeue`` format: job ID, name, state, node count, elapsed.
+SQUEUE_FORMAT = "%i %T %D %M %j"
+"""``squeue`` format: job ID, state, node count, elapsed, name.
+
+The name is last because jobs that were not submitted by ``hpcctl`` can have spaces in theirs.
 
 No field has a width, because ``squeue`` cuts longer values off: ``CONFIGURING`` has 11 letters.
 """
@@ -100,7 +103,8 @@ def status(
         queue_result = run(_squeue_argv(settings))
     except HpcctlError as exc:
         # A creating cluster has no reachable head node yet; that is not a failure.
-        console.render_warning(f"queue unavailable: {exc.message}")
+        reason = exc.stderr if isinstance(exc, ExternalCommandError) else ""
+        console.render_warning(f"queue unavailable: {reason or exc.message}")
         return
     console.out().print(_queue_table(_parse_squeue(queue_result.stdout)))
 
@@ -172,10 +176,14 @@ def _parse_squeue(stdout: str) -> list[tuple[str, ...]]:
         stdout: Raw command output including its header line.
 
     Returns:
-        One tuple per job, with the header discarded.
+        One row per job, without the header: ID, name, state, node count and elapsed time.
     """
     lines = [line for line in stdout.splitlines() if line.strip()]
-    return [tuple(line.split()) for line in lines[1:]]
+    rows: list[tuple[str, ...]] = []
+    for line in lines[1:]:
+        job_id, state, nodes, elapsed, name = (*line.split(maxsplit=4), *[""] * 5)[:5]
+        rows.append((job_id, name.strip(), state, nodes, elapsed))
+    return rows
 
 
 def _queue_table(rows: list[tuple[str, ...]] | None) -> Table:
@@ -194,6 +202,5 @@ def _queue_table(rows: list[tuple[str, ...]] | None) -> Table:
     if not rows:
         table.add_row("<no jobs>", "", "", "", "")
     for row in rows:
-        padded = (*row, *("",) * 5)[:5]
-        table.add_row(*padded)
+        table.add_row(*(escape(cell) for cell in row))
     return table

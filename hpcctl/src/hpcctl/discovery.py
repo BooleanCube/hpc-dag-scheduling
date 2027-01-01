@@ -13,7 +13,7 @@ import json
 
 from hpcctl import console
 from hpcctl.config import Settings, is_placeholder
-from hpcctl.errors import ClusterStateError, HpcctlError
+from hpcctl.errors import ClusterStateError, ExternalCommandError, HpcctlError
 from hpcctl.external import require_tools, run
 
 
@@ -51,6 +51,19 @@ def head_node_address(payload: dict[str, object]) -> str:
     return str(head.get("publicIpAddress") or head.get("privateIpAddress") or "")
 
 
+def expect_discovery(settings: Settings) -> Settings:
+    """Stop reporting the head-node host as missing, because live commands find it themselves.
+
+    Args:
+        settings: Resolved settings.
+
+    Returns:
+        Settings whose ``missing`` does not name ``HPCCTL_HEAD_NODE_HOST``.
+    """
+    missing = tuple(name for name in settings.missing if name != "HPCCTL_HEAD_NODE_HOST")
+    return dataclasses.replace(settings, missing=missing)
+
+
 def resolve_head_node(settings: Settings, *, dry_run: bool) -> Settings:
     """Fill in the head-node host, asking the cluster when the environment did not say.
 
@@ -77,20 +90,18 @@ def resolve_head_node(settings: Settings, *, dry_run: bool) -> Settings:
             "HPCCTL_HEAD_NODE_HOST is unset; outside --dry-run the address is discovered "
             "from the cluster automatically"
         )
-        # Drop the host from `missing` so the incomplete-configuration panel does not tell
-        # the user to set a variable that discovery has just promised to handle.
-        return dataclasses.replace(
-            settings,
-            missing=tuple(m for m in settings.missing if m != "HPCCTL_HEAD_NODE_HOST"),
-        )
+        return expect_discovery(settings)
 
     require_tools("pcluster")
     try:
         completed = run(describe_argv(settings))
     except HpcctlError as exc:
+        reason = exc.stderr if isinstance(exc, ExternalCommandError) else ""
         raise ClusterStateError(
-            f"could not discover the head node of cluster {settings.cluster_name!r}: {exc.message}",
-            hint="Does the cluster exist? Create it with 'hpcctl boot'.",
+            f"could not discover the head node of cluster {settings.cluster_name!r}: "
+            f"{reason or exc.message}",
+            hint="Check the credentials and the region, and that the cluster exists: "
+            "'pcluster list-clusters'.",
         ) from exc
     try:
         payload = json.loads(completed.stdout)

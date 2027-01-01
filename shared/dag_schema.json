@@ -33,14 +33,14 @@
       "properties": {
         "schema_version": {
           "type": "string",
-          "description": "Semantic version of THIS contract that the producer targeted. The engine must reject a document whose major version differs from the version it was compiled against; differing minor/patch versions are backward compatible.",
-          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "description": "Semantic version of THIS contract that the producer targeted. The engine must reject a document whose major version differs from the version it was compiled against; an engine accepts documents of its own or an older minor version. A newer minor version may use operations or fields that the engine does not know.",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$(?!\\n)",
           "examples": ["1.3.0"]
         },
         "dag_id": {
           "type": "string",
           "description": "Stable identifier for this DAG instance, used to correlate scheduler traces, engine logs, and result artifacts.",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$(?!\\n)"
         },
         "ordering": {
           "const": "topological",
@@ -65,7 +65,7 @@
     "nodeId": {
       "type": "string",
       "description": "Stable node identifier. Edges are expressed as references to these IDs, never as nested node objects.",
-      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$(?!\\n)"
     },
     "shape": {
       "type": "array",
@@ -74,7 +74,8 @@
       "maxItems": 8,
       "items": {
         "type": "integer",
-        "minimum": 1
+        "minimum": 1,
+        "maximum": 9223372036854775807
       }
     },
     "dtype": {
@@ -90,7 +91,8 @@
         "est_flops": {
           "type": "number",
           "description": "Producer's estimate of the floating-point operation count for this node.",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 1.7976931348623157e308
         },
         "priority": {
           "type": "integer",
@@ -154,12 +156,15 @@
         },
         "factor": {
           "type": "number",
-          "description": "Scalar multiplier for a `scale` node. Required on `scale` and forbidden elsewhere."
+          "description": "Finite scalar multiplier for a `scale` node. Required on `scale` and forbidden elsewhere. Round it to the dtype of the operand before use; the producer has proven that it stays finite there.",
+          "minimum": -1.7976931348623157e308,
+          "maximum": 1.7976931348623157e308
         },
         "modulus": {
           "type": "number",
-          "description": "Positive scalar modulus for a `mod` node. Required on `mod` and forbidden elsewhere. SEMANTICS FOR THE ENGINE: the result is the NON-NEGATIVE remainder in the half-open interval [0, modulus), i.e. floored (Euclidean) modulo as in Python's `%` and NumPy's `np.mod` -- NOT C's `std::fmod`, which returns a result carrying the sign of the dividend. Since the modulus is always positive, the correction is one branch: `r = std::fmod(a, m); if (r < 0) r += m;`. Floored semantics were chosen over fmod because they are what modular arithmetic means, they keep composite `powmod` expansions mathematically meaningful, and they match the NumPy operator the Python builder mirrors. Note that these are floating-point dtypes, so results are exact only while all operands stay inside the exactly-representable integer range of the dtype (2**53 for float64, 2**24 for float32); the Python builder checks this bound for `powmod`.",
-          "exclusiveMinimum": 0
+          "description": "Positive scalar modulus for a `mod` node. Required on `mod` and forbidden elsewhere. SEMANTICS FOR THE ENGINE: the result is the NON-NEGATIVE remainder in the half-open interval [0, modulus), i.e. floored (Euclidean) modulo as in Python's `%` and NumPy's `np.mod` -- NOT C's `std::fmod`, which returns a result carrying the sign of the dividend. Since the modulus is always positive, the correction is one branch: `r = std::fmod(a, m); if (r < 0) r += m;`. For a tiny negative dividend that addition can round to `modulus` itself, as it does in NumPy; that is acceptable. Round the modulus to the dtype of the operand before use; the producer has proven that it stays positive and finite there. Floored semantics were chosen over fmod because they are what modular arithmetic means, they keep composite `powmod` expansions mathematically meaningful, and they match the NumPy operator the Python builder mirrors. Note that these are floating-point dtypes, so results are exact only while all operands stay inside the exactly-representable integer range of the dtype (2**53 for float64, 2**24 for float32); the Python builder checks this bound for `powmod`.",
+          "exclusiveMinimum": 0,
+          "maximum": 1.7976931348623157e308
         },
         "axis": {
           "type": "integer",
@@ -278,6 +283,7 @@
           "then": {
             "properties": {
               "inputs": { "minItems": 2, "maxItems": 2 },
+              "output_shape": { "maxItems": 2 },
               "factor": false
             }
           }
@@ -291,6 +297,7 @@
           "then": {
             "properties": {
               "inputs": { "minItems": 2, "maxItems": 2 },
+              "output_shape": { "const": [3] },
               "factor": false
             }
           }
@@ -303,7 +310,8 @@
           },
           "then": {
             "properties": {
-              "shape": { "minItems": 2, "maxItems": 2 }
+              "shape": { "minItems": 2, "maxItems": 2 },
+              "output_shape": { "minItems": 2, "maxItems": 2 }
             }
           }
         },
@@ -316,6 +324,7 @@
           "then": {
             "properties": {
               "inputs": { "minItems": 1, "maxItems": 1 },
+              "output_shape": { "minItems": 2, "maxItems": 2 },
               "factor": false
             }
           }
@@ -355,6 +364,7 @@
           "then": {
             "properties": {
               "inputs": { "minItems": 1, "maxItems": 1 },
+              "output_shape": { "minItems": 2, "maxItems": 2 },
               "factor": false
             }
           }
@@ -369,6 +379,7 @@
             "required": ["transpose"],
             "properties": {
               "inputs": { "minItems": 2, "maxItems": 2 },
+              "output_shape": { "minItems": 1, "maxItems": 2 },
               "factor": false
             }
           },
@@ -439,6 +450,39 @@
               "factor": false
             }
           }
+        },
+        {
+          "description": "The next eight blocks: `axis` must exist in the output, which has the rank of the operand.",
+          "if": { "properties": { "axis": { "const": 0 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 1 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 2 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 2 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 3 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 3 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 4 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 4 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 5 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 5 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 6 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 6 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 7 } } }
+        },
+        {
+          "if": { "properties": { "axis": { "const": 7 } }, "required": ["axis"] },
+          "then": { "properties": { "output_shape": { "minItems": 8 } } }
         },
         {
           "description": "Forbids `axis` on every op that does not work along one.",

@@ -17,12 +17,12 @@ from hpcctl import console
 from hpcctl.commands.options import DryRunOption, StrictOption, resolve_dry_run
 from hpcctl.config import REQUIRED_TO_USE, Settings, load_settings
 from hpcctl.discovery import resolve_head_node
-from hpcctl.errors import ClusterStateError, InvalidConfigError
+from hpcctl.errors import ClusterStateError, ExternalCommandError, InvalidConfigError
 from hpcctl.external import require_tools, run
 from hpcctl.generators.sbatch import remote_results_dir
-from hpcctl.remote import scp_from_argv
+from hpcctl.remote import SSH_FAILED, scp_from_argv
 
-JOB_ID_FORM: Final[re.Pattern[str]] = re.compile(r"^\d{1,32}$")
+JOB_ID_FORM: Final[re.Pattern[str]] = re.compile(r"[0-9]{1,32}")
 """Slurm job IDs are numeric; anything else must not reach a remote shell path."""
 
 OutDirOption = Annotated[
@@ -42,9 +42,10 @@ def result(
     Fetches three things into ``<out-dir>/<job id>/``: the Slurm stdout log, the stderr log,
     and the contents of the job's result directory on the shared filesystem. A missing piece
     is a warning rather than an error -- a healthy job may have an empty stderr -- but finding
-    nothing at all fails, because that means the job never ran or has not finished.
+    nothing at all fails, because that means the job never ran or has not finished. A lost
+    connection always fails, so a partial download never looks complete.
     """
-    if not JOB_ID_FORM.match(job_id):
+    if not JOB_ID_FORM.fullmatch(job_id):
         raise InvalidConfigError(
             f"job id must be numeric, got {job_id!r}",
             hint="Use the ID printed by 'hpcctl submit' or shown by 'hpcctl status'.",
@@ -73,8 +74,19 @@ def result(
         completed = run(argv, check=False)
         if completed.returncode == 0:
             fetched_anything = True
+        elif completed.returncode == SSH_FAILED:
+            _remove_if_empty(target)
+            raise ExternalCommandError(
+                f"the connection failed while copying the {label} of job {job_id}",
+                returncode=completed.returncode,
+                stderr=completed.stderr.strip(),
+                hint=f"Files already in {target}/ may be incomplete. Run the command again.",
+            )
         else:
-            console.render_warning(f"no {label} found for job {job_id}")
+            reason = completed.stderr.strip()
+            console.render_warning(
+                f"no {label} found for job {job_id}" + (f": {reason}" if reason else "")
+            )
     if not fetched_anything:
         _remove_if_empty(target)
         raise ClusterStateError(

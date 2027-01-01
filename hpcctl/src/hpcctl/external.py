@@ -26,33 +26,22 @@ INSTALL_HINTS: dict[str, str] = {
 """Actionable install hint per tool, surfaced when a live command needs a missing one."""
 
 
-def require_tools(*names: str) -> dict[str, str]:
-    """Resolve several tools at once, reporting all missing ones together.
+def require_tools(*names: str) -> None:
+    """Check that tools are installed, reporting all missing ones together.
 
     Args:
         *names: Executable names to look up.
 
-    Returns:
-        A mapping of name to absolute path.
-
     Raises:
         ToolMissingError: If any tool is missing. Names every missing tool in one message.
     """
-    found: dict[str, str] = {}
-    absent: list[str] = []
-    for name in names:
-        path = shutil.which(name)
-        if path is None:
-            absent.append(name)
-        else:
-            found[name] = path
+    absent = [name for name in names if shutil.which(name) is None]
     if absent:
         hints = "; ".join(f"{name}: {INSTALL_HINTS.get(name, 'install it')}" for name in absent)
         raise ToolMissingError(
             f"required tool(s) not on PATH: {', '.join(absent)}",
             hint=hints,
         )
-    return found
 
 
 def run(

@@ -69,12 +69,10 @@ class TestDiscovery:
         assert "pcluster" in excinfo.value.message
         assert "aws" in excinfo.value.message
 
-    def test_require_tools_returns_paths_when_present(self, fake_bin: Path) -> None:
+    def test_require_tools_accepts_tools_that_are_present(self, fake_bin: Path) -> None:
         install(fake_bin, "toola", "exit 0")
         install(fake_bin, "toolb", "exit 0")
-        found = require_tools("toola", "toolb")
-        assert set(found) == {"toola", "toolb"}
-        assert all(Path(path).is_absolute() for path in found.values())
+        require_tools("toola", "toolb")
 
 
 class TestRun:

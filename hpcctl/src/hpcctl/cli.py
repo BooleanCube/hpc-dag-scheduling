@@ -16,6 +16,7 @@ from importlib import metadata
 from typing import Annotated, Any
 
 import typer
+from rich.markup import escape
 
 from hpcctl import console
 from hpcctl.commands.boot import boot
@@ -63,11 +64,11 @@ def handled[F: Callable[..., None]](command: F) -> F:
                 # The command's own diagnostic is usually the actionable part -- pcluster's
                 # validation errors, sbatch's rejection reason. Hiding it sends the operator
                 # off to re-run the command by hand just to see why it failed.
-                console.err().print(err.stderr)
+                console.err().print(err.stderr, markup=False)
             if isinstance(err, DagValidationError) and err.problems:
                 table = console.new_table("schema violations", "path", "problem")
                 for pointer, message in err.problems:
-                    table.add_row(pointer or "/", message)
+                    table.add_row(escape(pointer or "/"), escape(message))
                 console.err().print(table)
             raise typer.Exit(int(err.code)) from err
 

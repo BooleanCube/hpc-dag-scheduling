@@ -42,7 +42,7 @@ def write(tmp_path: Path, document: Any, name: str = "dag.json") -> Path:
 
 class TestDoesNotDependOnTasks:
     def test_frontend_is_not_imported_by_hpcctl(self) -> None:
-        """Importing frontend would drag NumPy into a tool that manages EC2 instances."""
+        """The two projects share only the schema. NumPy would mean a detour through frontend."""
         import subprocess
         import sys
 
@@ -286,3 +286,47 @@ class TestVersionCompatibility:
 
     def test_absent_metadata_is_tolerated(self) -> None:
         assert check_version_compatibility({}, load_schema(SCHEMA)) is None
+
+
+class TestWhatTheSchemaCannotSay:
+    """Problems in hand-written files that the schema alone would let through."""
+
+    @pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity", "1e400", "1" + "0" * 400])
+    def test_numbers_that_are_not_finite(self, tmp_path: Path, token: str) -> None:
+        text = json.dumps(valid_dag_document())
+        assert text.count('"factor": 0.5') == 1
+        path = tmp_path / "dag.json"
+        path.write_text(text.replace('"factor": 0.5', f'"factor": {token}'), encoding="utf-8")
+        with pytest.raises(DagValidationError):
+            validate_dag_file(path, schema_path=SCHEMA)
+
+    def test_a_repeated_key(self, tmp_path: Path) -> None:
+        path = tmp_path / "dag.json"
+        text = json.dumps(valid_dag_document())
+        path.write_text(text.replace('"op": "scale"', '"op": "add", "op": "scale"'), "utf-8")
+        with pytest.raises(DagValidationError, match="repeated key 'op'"):
+            validate_dag_file(path, schema_path=SCHEMA)
+
+    @pytest.mark.parametrize("value", ["yesterday", "2026-08-16", "2026-08-16T12:00:00"])
+    def test_a_timestamp_without_date_time_or_zone(self, tmp_path: Path, value: str) -> None:
+        document = valid_dag_document()
+        document["metadata"]["created_at"] = value
+        with pytest.raises(DagValidationError):
+            validate_dag_file(write(tmp_path, document), schema_path=SCHEMA)
+
+    def test_references_that_lead_nowhere(self, tmp_path: Path) -> None:
+        document = valid_dag_document()
+        document["nodes"][2]["inputs"][0] = "nope"
+        document["nodes"][1]["id"] = document["nodes"][0]["id"]
+        document["outputs"] = ["gone"]
+        with pytest.raises(DagValidationError) as caught:
+            validate_dag_file(write(tmp_path, document), schema_path=SCHEMA)
+        pointers = [pointer for pointer, _ in caught.value.problems]
+        assert {"/nodes/1/id", "/nodes/2/inputs/0", "/outputs/0"} <= set(pointers)
+
+    def test_an_input_that_comes_later(self, tmp_path: Path) -> None:
+        """The engine makes one pass, so this is how a cycle or a wrong order shows."""
+        document = valid_dag_document()
+        document["nodes"].reverse()
+        with pytest.raises(DagValidationError, match="does not conform"):
+            validate_dag_file(write(tmp_path, document), schema_path=SCHEMA)

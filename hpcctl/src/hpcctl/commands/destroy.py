@@ -43,7 +43,7 @@ def destroy(
     require_tools("pcluster")
     completed = run(argv)
     if completed.stdout:
-        console.out().print(completed.stdout.strip())
+        console.out().print(completed.stdout.strip(), markup=False)
     console.render_notice(
         f"deletion of {settings.cluster_name!r} requested; it completes asynchronously"
     )

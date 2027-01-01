@@ -17,6 +17,7 @@ ever accept it, so a placeholder can never be mistaken for a real value or silen
 """
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -25,6 +26,15 @@ from hpcctl.errors import InvalidConfigError, MissingConfigError
 
 PLACEHOLDER_FORMAT: Final[str] = "<<<UNSET:{name}>>>"
 """Substituted for a required variable that was unset during a dry-run."""
+
+REMOTE_PATH_PATTERN: Final = re.compile(r"/[A-Za-z0-9_./-]*")
+"""Paths on the cluster. They become part of commands for a remote shell."""
+
+SSH_USER_PATTERN: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
+"""Login names. One that starts with ``-`` would be read as an option of ``ssh``."""
+
+TIME_LIMIT_PATTERN: Final = re.compile(r"[0-9]+([:-][0-9]+)*")
+"""Slurm's forms of a time limit, such as ``30``, ``00:30:00`` and ``1-12``."""
 
 REQUIRED_TO_CREATE: Final[frozenset[str]] = frozenset(
     {
@@ -213,6 +223,43 @@ def _env(name: str, default: str) -> str:
     return os.environ.get(name, "").strip() or default
 
 
+def checked(name: str, value: str, pattern: re.Pattern[str]) -> str:
+    """Refuse a value that would be misread by the remote shell, ``ssh`` or the batch script.
+
+    Args:
+        name: Variable or option the value came from, for the message.
+        value: Value to check.
+        pattern: What the whole value must look like.
+
+    Returns:
+        The value, unchanged.
+
+    Raises:
+        InvalidConfigError: If it does not match.
+    """
+    if not pattern.fullmatch(value):
+        raise InvalidConfigError(
+            f"{name} has an unusable value: {value!r}", hint=f"It must match {pattern.pattern}"
+        )
+    return value
+
+
+def _remote_path(name: str, default: str) -> str:
+    """Read a variable that holds an absolute path on the cluster.
+
+    Args:
+        name: Environment variable name.
+        default: Value to use when unset or empty.
+
+    Returns:
+        The path.
+
+    Raises:
+        InvalidConfigError: If it is not absolute or contains unusual characters.
+    """
+    return checked(name, _env(name, default), REMOTE_PATH_PATTERN)
+
+
 def _env_int(name: str, default: int) -> int:
     """Read an integer-valued variable.
 
@@ -260,7 +307,8 @@ def load_settings(
 
     Raises:
         MissingConfigError: If a required variable is unset and ``live`` or ``strict`` is set.
-        InvalidConfigError: If a numeric variable is set to a non-integer.
+        InvalidConfigError: If a numeric variable is set to a non-integer, or a remote path, login
+            name or time limit contains characters that are not safe in a command.
     """
     missing: list[str] = []
 
@@ -291,10 +339,10 @@ def load_settings(
     # variable rather than two.
     compute_subnet_id = _env("HPCCTL_COMPUTE_SUBNET_ID", head_subnet_id)
 
-    shared_dir = _env("HPCCTL_SHARED_DIR", "/shared")
-    remote_engine_dir = _env("HPCCTL_REMOTE_ENGINE_DIR", f"{shared_dir}/engine")
-    remote_dag_dir = _env("HPCCTL_REMOTE_DAG_DIR", f"{shared_dir}/dags")
-    engine_binary = _env("HPCCTL_ENGINE_BINARY", f"{remote_engine_dir}/bin/engine")
+    shared_dir = _remote_path("HPCCTL_SHARED_DIR", "/shared")
+    remote_engine_dir = _remote_path("HPCCTL_REMOTE_ENGINE_DIR", f"{shared_dir}/engine")
+    remote_dag_dir = _remote_path("HPCCTL_REMOTE_DAG_DIR", f"{shared_dir}/dags")
+    engine_binary = _remote_path("HPCCTL_ENGINE_BINARY", f"{remote_engine_dir}/bin/engine")
 
     nodes = _env_int("HPCCTL_NODES", 1)
 
@@ -327,7 +375,7 @@ def load_settings(
         bootstrap_bucket=bootstrap_bucket,
         bootstrap_prefix=_env("HPCCTL_BOOTSTRAP_PREFIX", "hpcctl/bootstrap"),
         head_node_host=head_node_host,
-        ssh_user=_env("HPCCTL_SSH_USER", "ubuntu"),
+        ssh_user=checked("HPCCTL_SSH_USER", _env("HPCCTL_SSH_USER", "ubuntu"), SSH_USER_PATTERN),
         ssh_key_path=str(Path(_env("HPCCTL_SSH_KEY_PATH", "~/.ssh/id_rsa")).expanduser()),
         engine_build_dir=Path(_env("HPCCTL_ENGINE_BUILD_DIR", str(engine_source_dir() / "build"))),
         remote_engine_dir=remote_engine_dir,
@@ -335,8 +383,10 @@ def load_settings(
         engine_binary=engine_binary,
         ntasks=nodes + 1,
         nodes=nodes,
-        time_limit=_env("HPCCTL_TIME_LIMIT", "00:30:00"),
-        slurm_bin=_env("HPCCTL_SLURM_BIN", "/opt/slurm/bin"),
+        time_limit=checked(
+            "HPCCTL_TIME_LIMIT", _env("HPCCTL_TIME_LIMIT", "00:30:00"), TIME_LIMIT_PATTERN
+        ),
+        slurm_bin=_remote_path("HPCCTL_SLURM_BIN", "/opt/slurm/bin"),
         schema_path=Path(_env("HPCCTL_SCHEMA_PATH", str(default_schema_path()))),
         run_dir=Path(_env("HPCCTL_RUN_DIR", "./.hpcctl-run")),
         missing=tuple(missing),

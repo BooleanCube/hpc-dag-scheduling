@@ -1,18 +1,21 @@
 """DAG file validation against the ``/shared`` serialization contract.
 
 ``hpcctl`` deliberately does **not** depend on the ``frontend`` package. It validates a serialized
-DAG against ``/shared/dag_schema.json`` with ``jsonschema``, exactly as the C++ engine will.
-Importing ``frontend`` would drag NumPy and the whole builder into a tool whose job is to manage EC2
-instances, and would couple the two projects that the ``/shared`` contract exists to decouple.
-If ``frontend`` happens to be importable, it is still not used: one validation path means one set of
-error messages.
+DAG against ``/shared/dag_schema.json`` with ``jsonschema``. Importing ``frontend`` would couple the
+two projects that the ``/shared`` contract exists to decouple. If ``frontend`` happens to be
+importable, it is still not used: one validation path means one set of error messages.
+
+The schema cannot compare one node with another, so :func:`reference_problems` checks that every
+reference leads to an earlier node. Whether the shapes of a node and its inputs fit together is
+checked only by ``frontend``, when the DAG is built.
 """
 
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import SchemaError
 
 from hpcctl.errors import DagValidationError, HpcctlError
@@ -99,6 +102,82 @@ def major_of(version: str) -> str:
     return version.split(".", 1)[0]
 
 
+_formats = FormatChecker(formats=())
+
+
+@_formats.checks("date-time", raises=ValueError)
+def _is_date_time(value: object) -> bool:
+    """Check a timestamp. Without this, ``jsonschema`` ignores the schema's ``format``.
+
+    Args:
+        value: Value to check. Anything but a string is left to the schema's ``type``.
+
+    Returns:
+        Whether it is a date and time with a time zone.
+
+    Raises:
+        ValueError: If it is not a date at all.
+    """
+    return not isinstance(value, str) or datetime.fromisoformat(value).tzinfo is not None
+
+
+def _refuse_constant(token: str) -> None:
+    """Refuse ``NaN`` and ``Infinity``, which Python accepts but JSON does not have.
+
+    Args:
+        token: The token found.
+
+    Raises:
+        ValueError: Always.
+    """
+    raise ValueError(f"{token} is not a JSON number")
+
+
+def _object_without_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build an object, refusing a repeated key, of which parsers keep different ones.
+
+    Args:
+        pairs: Keys and values in the order they appear.
+
+    Returns:
+        The object.
+
+    Raises:
+        ValueError: If a key appears twice.
+    """
+    built = dict(pairs)
+    if len(built) < len(pairs):
+        keys = [key for key, _ in pairs]
+        raise ValueError(f"repeated key {next(key for key in keys if keys.count(key) > 1)!r}")
+    return built
+
+
+def reference_problems(document: dict[str, Any]) -> list[tuple[str, str]]:
+    """Check that IDs are unique, and that every reference leads to a node that comes earlier.
+
+    Args:
+        document: A document that conforms to the schema.
+
+    Returns:
+        ``(json_pointer, message)`` pairs, empty when everything fits.
+    """
+    problems: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for index, node in enumerate(document["nodes"]):
+        for position, operand in enumerate(node.get("inputs", [])):
+            if operand not in seen:
+                problems.append(
+                    (f"/nodes/{index}/inputs/{position}", f"no earlier node is called {operand!r}")
+                )
+        if node["id"] in seen:
+            problems.append((f"/nodes/{index}/id", f"{node['id']!r} is already taken"))
+        seen.add(node["id"])
+    for index, output in enumerate(document["outputs"]):
+        if output not in seen:
+            problems.append((f"/outputs/{index}", f"no node is called {output!r}"))
+    return problems
+
+
 def validate_dag_file(path: Path, *, schema_path: Path) -> dict[str, Any]:
     """Parse and validate a serialized DAG document.
 
@@ -113,8 +192,8 @@ def validate_dag_file(path: Path, *, schema_path: Path) -> dict[str, Any]:
         The parsed document, when valid.
 
     Raises:
-        DagValidationError: If the file is not valid JSON, or does not conform to the schema.
-            Carries every schema error, not just the first.
+        DagValidationError: If the file is not valid JSON, does not conform to the schema, or has
+            references that lead nowhere. Carries every problem of a kind, not just the first.
         SchemaLoadError: If the contract itself could not be loaded.
     """
     try:
@@ -123,28 +202,34 @@ def validate_dag_file(path: Path, *, schema_path: Path) -> dict[str, Any]:
         raise DagValidationError(f"cannot read DAG file {path}: {exc}") from exc
 
     try:
-        document: Any = json.loads(raw)
+        document: Any = json.loads(
+            raw, parse_constant=_refuse_constant, object_pairs_hook=_object_without_duplicates
+        )
     except json.JSONDecodeError as exc:
         raise DagValidationError(
             f"{path} is not valid JSON: {exc.msg} at line {exc.lineno}, column {exc.colno}",
             hint="Regenerate it with frontend.Graph.to_json().",
         ) from exc
+    except ValueError as exc:
+        raise DagValidationError(
+            f"{path} is not valid JSON: {exc}",
+            hint="Regenerate it with frontend.Graph.to_json().",
+        ) from exc
 
     schema = load_schema(schema_path)
-    validator = Draft202012Validator(schema)
+    validator = Draft202012Validator(schema, format_checker=_formats)
     problems = [
         ("/" + "/".join(str(part) for part in error.absolute_path), error.message)
         for error in sorted(validator.iter_errors(document), key=str)
-    ]
+    ] or reference_problems(document)
     if problems:
         raise DagValidationError(
             f"{path} does not conform to the DAG contract ({len(problems)} problem(s))",
             problems=problems,
             hint="The Python builder should have caught this before serializing.",
         )
-    if not isinstance(document, dict):
-        raise DagValidationError(f"{path} must contain a JSON object at the top level")
-    return document
+    conforming: dict[str, Any] = document
+    return conforming
 
 
 def check_version_compatibility(document: dict[str, Any], schema: dict[str, Any]) -> str | None:
