@@ -6,6 +6,7 @@ Weights are columns of shape ``(assets, 1)``. Returns are matrices of shape ``(d
 import math
 
 from frontend.composites.constants import eye, ones
+from frontend.composites.elementwise import maximum
 from frontend.composites.linalg import diagonal, gram, solve_spd
 from frontend.composites.reductions import center, expand, mean, quantile, smallest, total
 from frontend.composites.timeseries import (
@@ -16,7 +17,7 @@ from frontend.composites.timeseries import (
 )
 from frontend.exceptions import DimensionalityError
 from frontend.node import Node, composite
-from frontend.primitives import sort, sqrt
+from frontend.primitives import require_matrix, sort, sqrt
 
 
 @composite
@@ -69,10 +70,12 @@ def shrink(cov: Node, intensity: float) -> Node:
 
     Raises:
         ValueError: If ``intensity`` is not between 0 and 1.
+        DimensionalityError: If ``cov`` is not a matrix.
         ShapeMismatchError: If ``cov`` is not square.
     """
     if not 0 <= intensity <= 1:
         raise ValueError(f"shrink: intensity must be between 0 and 1, got {intensity!r}")
+    require_matrix("shrink", cov, square=True)
     diagonal_only = cov * eye(cov.shape[0], dtype=cov.dtype)
     return cov * (1 - intensity) + diagonal_only * intensity
 
@@ -92,6 +95,7 @@ def minimum_variance_weights(cov: Node) -> Node:
         ShapeMismatchError: If ``cov`` is not square.
         ValueError: If ``cov`` is a random input, which is not positive-definite.
     """
+    require_matrix("minimum_variance_weights", cov, square=True)
     raw = solve_spd(cov, ones((cov.shape[0], 1), dtype=cov.dtype))
     return raw / expand(total(raw, axis=0), cov.shape[0], axis=0)
 
@@ -165,7 +169,8 @@ def sharpe_ratio(returns: Node, *, periods_per_year: int = 252, epsilon: float =
 def drawdown(returns: Node) -> Node:
     """Track how far below its highest value so far each column's wealth is.
 
-    ``16 * ceil(log2(rows)) + 7`` nodes.
+    The starting wealth counts too, so a loss in the first row is a drawdown.
+    ``16 * ceil(log2(rows)) + 17`` nodes.
 
     Args:
         returns: History of simple returns, each above -1.
@@ -177,7 +182,7 @@ def drawdown(returns: Node) -> Node:
         DimensionalityError: If ``returns`` is a scalar.
     """
     wealth = cumulative_product(returns + 1)
-    return wealth / cumulative_maximum(wealth) - 1
+    return wealth / maximum(cumulative_maximum(wealth), 1) - 1
 
 
 @composite

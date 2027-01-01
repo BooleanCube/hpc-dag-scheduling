@@ -39,6 +39,9 @@ def label(text: str) -> Iterator[None]:
     Labels nest, so a node created by ``rolling_mean`` inside ``with label("signal_3")`` is
     labelled ``signal_3/rolling_mean``. They never affect results and need not be unique.
 
+    Do not ``yield`` from inside the block in a generator: the label would stay active in the
+    caller's code.
+
     Args:
         text: Label to add.
 
@@ -219,7 +222,7 @@ class Node:
     def __truediv__(self, other: "Node | float") -> "Node":
         """Divide elementwise. 1 node. Guard divisors that could be zero in the data."""
         if is_number(other):
-            return primitives.scale(self, 1.0 / other)
+            return primitives.scale(self, _reciprocal(other))
         return primitives.divide(self, other) if isinstance(other, Node) else NotImplemented
 
     def __rtruediv__(self, other: float) -> "Node":
@@ -282,6 +285,25 @@ class Node:
                 axis,
             )
         return result
+
+
+def _reciprocal(number: float) -> float:
+    """Invert a number, always with Python's rules.
+
+    Args:
+        number: The number. NumPy's floats would only warn about a division by 0.
+
+    Returns:
+        ``1 / number``.
+
+    Raises:
+        ZeroDivisionError: If ``number`` is 0.
+        ValueError: If ``number`` is an integer too large for a float.
+    """
+    try:
+        return 1.0 / float(number)
+    except OverflowError:
+        raise ValueError(f"divisor is too large for a float, got {number!r}") from None
 
 
 def _filled_like(node: Node, value: float) -> Node:

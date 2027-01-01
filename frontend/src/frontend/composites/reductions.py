@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from frontend.composites.constants import ones
 from frontend.exceptions import DimensionalityError
 from frontend.node import Node, composite
-from frontend.primitives import slice_axis, sort, sqrt
+from frontend.primitives import require_axis, require_matrix, slice_axis, sort, sqrt
 
 
 @composite
@@ -53,8 +53,10 @@ def total(x: Node, axis: int | None = None) -> Node:
     Raises:
         DimensionalityError: If ``x`` is not a vector or matrix, or has no such axis.
     """
-    if len(x.shape) not in (1, 2) or axis not in (None, *range(len(x.shape))):
-        raise DimensionalityError(f"total: cannot add along axis {axis}, got {x!r}")
+    if len(x.shape) not in (1, 2):
+        raise DimensionalityError(f"total: needs a vector or matrix, got {x!r}")
+    if axis is not None:
+        require_axis("total", x, axis)
     if len(x.shape) == 1:
         return x @ ones(x.shape, dtype=x.dtype)
     rows, columns = x.shape
@@ -102,7 +104,9 @@ def expand(x: Node, length: int, axis: int) -> Node:
     Raises:
         DimensionalityError: If ``x`` is not a matrix or has more than one row or column to repeat.
     """
-    if len(x.shape) != 2 or axis not in (0, 1) or x.shape[axis] != 1:
+    require_matrix("expand", x)
+    require_axis("expand", x, axis)
+    if x.shape[axis] != 1:
         raise DimensionalityError(f"expand: axis {axis} must have length 1, got {x!r}")
     if axis == 0:
         return ones((length, 1), dtype=x.dtype) @ x
@@ -123,6 +127,8 @@ def center(x: Node, axis: int) -> Node:
     Raises:
         DimensionalityError: If ``x`` is not a matrix.
     """
+    require_matrix("center", x)
+    require_axis("center", x, axis)
     return x - expand(mean(x, axis), x.shape[axis], axis)
 
 

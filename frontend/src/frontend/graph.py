@@ -1,8 +1,9 @@
 """The :class:`Graph`: collects the nodes behind some outputs and writes them as JSON."""
 
+import copy
 import json
 import re
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -43,7 +44,7 @@ class Graph:
             description: Optional free text.
 
         Raises:
-            TypeError: If an output is not a node.
+            TypeError: If an output is not a node, or ``description`` is not text.
             ValueError: If there are no outputs, one is repeated, or ``dag_id`` is not legal.
         """
         self.outputs = tuple(outputs)
@@ -56,6 +57,8 @@ class Graph:
                 raise TypeError(f"outputs must be nodes, got {type(output).__name__}")
         if len(set(self.outputs)) < len(self.outputs):
             raise ValueError(f"outputs must not repeat, got {self.outputs}")
+        if not isinstance(description, str | None):
+            raise TypeError(f"description must be text, got {description!r}")
         if not DAG_ID_PATTERN.fullmatch(dag_id):
             raise ValueError(f"dag_id must match {DAG_ID_PATTERN.pattern!r}, got {dag_id!r}")
 
@@ -120,8 +123,7 @@ class Graph:
         nodes = self.nodes()
         ids = {node: node.name or f"{node.op}_{index}" for index, node in enumerate(nodes)}
         if len(set(ids.values())) < len(ids):
-            taken = list(ids.values())
-            repeated = sorted({node_id for node_id in taken if taken.count(node_id) > 1})
+            repeated = sorted(key for key, uses in Counter(ids.values()).items() if uses > 1)
             raise ValueError(f"node names must be unique, got duplicates of {repeated}")
 
         metadata: JsonDict = {
@@ -140,7 +142,7 @@ class Graph:
             "outputs": [ids[node] for node in self.outputs],
         }
 
-    def to_json(self, path: Path, *, include_timestamp: bool = True) -> None:
+    def to_json(self, path: str | Path, *, include_timestamp: bool = True) -> None:
         """Write the graph to a JSON file.
 
         Args:
@@ -152,7 +154,8 @@ class Graph:
             ValueError: If two nodes have the same ID.
         """
         document = self.serialize(include_timestamp=include_timestamp)
-        path.write_text(json.dumps(document, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        text = json.dumps(document, indent=2, allow_nan=False) + "\n"
+        Path(path).write_text(text, encoding="utf-8")
 
 
 def _node_document(node: Node, ids: dict[Node, str]) -> JsonDict:
@@ -173,7 +176,7 @@ def _node_document(node: Node, ids: dict[Node, str]) -> JsonDict:
     }
     if node.inputs:
         document["inputs"] = [ids[operand] for operand in node.inputs]
-    document.update(node.fields)
+    document.update(copy.deepcopy(node.fields))
     label = node.label or node.name
     if label:
         document["label"] = label

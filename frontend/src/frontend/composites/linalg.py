@@ -12,24 +12,14 @@ from frontend.composites.elementwise import log
 from frontend.composites.reductions import expand, total
 from frontend.exceptions import DimensionalityError, ShapeMismatchError
 from frontend.node import Node, composite, is_integer, repeated_squaring
-from frontend.primitives import cholesky, dot_product, init, solve_triangular, sqrt
-
-
-def _require_square(name: str, a: Node) -> None:
-    """Check that a node is a square matrix.
-
-    Args:
-        name: Function name, for the message.
-        a: Node to check.
-
-    Raises:
-        DimensionalityError: If it is not a matrix.
-        ShapeMismatchError: If it is not square.
-    """
-    if len(a.shape) != 2:
-        raise DimensionalityError(f"{name}: needs a matrix, got {a!r}")
-    if a.shape[0] != a.shape[1]:
-        raise ShapeMismatchError(f"{name}: needs a square matrix, got {a!r}")
+from frontend.primitives import (
+    cholesky,
+    dot_product,
+    init,
+    require_matrix,
+    solve_triangular,
+    sqrt,
+)
 
 
 @composite
@@ -64,7 +54,7 @@ def matpow(a: Node, exponent: int) -> Node:
         ShapeMismatchError: If ``a`` is not square.
         ValueError: If ``exponent`` is not an integer of at least 0.
     """
-    _require_square("matpow", a)
+    require_matrix("matpow", a, square=True)
     if is_integer(exponent) and exponent == 0:
         return eye(a.shape[0], dtype=a.dtype)
     return repeated_squaring(a, exponent, dot_product)
@@ -107,7 +97,7 @@ def inverse_spd(a: Node) -> Node:
         ShapeMismatchError: If ``a`` is not square.
         ValueError: If ``a`` is a random input, which is not positive-definite.
     """
-    _require_square("inverse_spd", a)
+    require_matrix("inverse_spd", a, square=True)
     return solve_spd(a, eye(a.shape[0], dtype=a.dtype))
 
 
@@ -125,7 +115,7 @@ def diagonal(a: Node) -> Node:
         DimensionalityError: If ``a`` is not a matrix.
         ShapeMismatchError: If ``a`` is not square.
     """
-    _require_square("diagonal", a)
+    require_matrix("diagonal", a, square=True)
     return total(a * eye(a.shape[0], dtype=a.dtype), axis=1)
 
 
@@ -160,7 +150,7 @@ def trace(a: Node) -> Node:
         DimensionalityError: If ``a`` is not a matrix.
         ShapeMismatchError: If ``a`` is not square.
     """
-    _require_square("trace", a)
+    require_matrix("trace", a, square=True)
     return total(a * eye(a.shape[0], dtype=a.dtype))
 
 
@@ -262,7 +252,8 @@ def leading_eigenvectors(a: Node, count: int, *, seed: int, iterations: int = 20
 
     Args:
         a: Symmetric positive-semidefinite matrix of shape ``(n, n)``, such as a covariance.
-        count: Number of eigenvectors.
+        count: Number of eigenvectors. Their eigenvalues must be positive and within a factor of
+            about 1e7 of each other (1e3 for ``float32``), or the engine's ``cholesky`` fails.
         seed: Seed of the random starting point.
         iterations: Number of iterations.
 
@@ -273,11 +264,13 @@ def leading_eigenvectors(a: Node, count: int, *, seed: int, iterations: int = 20
     Raises:
         DimensionalityError: If ``a`` is not a matrix.
         ShapeMismatchError: If ``a`` is not square, or has fewer than ``count`` rows.
-        ValueError: If ``iterations`` is less than 1.
+        ValueError: If ``iterations`` is not a positive integer.
     """
-    _require_square("leading_eigenvectors", a)
-    if iterations < 1:
-        raise ValueError(f"leading_eigenvectors: iterations must be positive, got {iterations}")
+    require_matrix("leading_eigenvectors", a, square=True)
+    if not is_integer(iterations) or iterations < 1:
+        raise ValueError(
+            f"leading_eigenvectors: iterations must be a positive integer, got {iterations!r}"
+        )
     start = init((a.shape[0], count), seed=seed, distribution="normal", dtype=a.dtype)
     basis = _orthonormal(start)
     for _ in range(iterations):

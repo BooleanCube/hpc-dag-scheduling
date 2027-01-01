@@ -14,6 +14,7 @@ from frontend import (
     DimensionalityError,
     Node,
     ShapeMismatchError,
+    UninitializedNodeError,
     cholesky,
     concat,
     cross_product,
@@ -136,8 +137,8 @@ def test_sort_cost_uses_an_exact_logarithm(length: int) -> None:
     assert sort(source((length, 3))).est_flops == 3 * length * math.ceil(math.log2(length))
 
 
-def test_costs_of_absurd_shapes_stay_finite() -> None:
-    huge = source((10**200, 10**200))
+def test_costs_of_the_largest_shapes_stay_finite() -> None:
+    huge = source((2**63 - 1, 2**63 - 1))
     product = huge @ huge
     for node in (huge, product, product + huge, product % 2, cholesky(product), sort(huge)):
         assert 0 < node.est_flops <= sys.float_info.max
@@ -263,7 +264,8 @@ def test_dividing_by_a_zeros_input_is_refused() -> None:
 def test_factoring_a_raw_input_is_refused(distribution: Any) -> None:
     with pytest.raises(ValueError, match="positive-definite"):
         cholesky(init((3, 3), seed=1, distribution=distribution))
-    assert cholesky(init((1, 1), seed=1, distribution=distribution)).shape == (1, 1)
+    if distribution != "zeros":  # a single positive number has a square root
+        assert cholesky(init((1, 1), seed=1, distribution=distribution)).shape == (1, 1)
     assert cholesky(eye(3)).shape == (3, 3)
 
 
@@ -284,3 +286,41 @@ def test_several_operands_widen_to_float64() -> None:
         assert concat([left, left, right]).dtype == "float64"
     assert cross_product(u, v).dtype == "float64"
     assert (a + a).dtype == cross_product(u, u).dtype == concat([a, a]).dtype == "float32"
+
+
+def test_certain_failures_are_refused_at_once() -> None:
+    with pytest.raises(ValueError, match="positive-definite"):
+        cholesky(init((1, 1), seed=0, distribution="zeros"))
+    with pytest.raises(ZeroDivisionError, match="diagonal"):
+        solve_triangular(init((3, 3), seed=0, distribution="zeros"), source((3,)))
+
+
+def test_numbers_must_fit_the_dtype() -> None:
+    wide, narrow = source((2,)), source((2,), dtype="float32")
+    calls: list[Callable[[], Node]] = [
+        lambda: wide * 10**400,
+        lambda: wide % 10**400,
+        lambda: wide + 10**400,
+        lambda: wide / 10**400,
+        lambda: narrow * 1e300,
+        lambda: narrow % 1e300,
+        lambda: narrow % 1e-50,
+    ]
+    for call in calls:
+        with pytest.raises(ValueError, match="finite|positive|too large"):
+            call()
+    assert (wide * 1e300).fields == {"factor": 1e300}
+    assert (wide % 1e-50).fields == {"modulus": 1e-50}
+    assert (narrow * 0.1).fields == {"factor": 0.1}  # written in full, rounded by the engine
+
+
+@pytest.mark.parametrize("zero", [0, 0.0, np.float64(0)])
+def test_dividing_by_any_zero_is_an_error(zero: float) -> None:
+    with pytest.raises(ZeroDivisionError):
+        source((2,)) / zero
+
+
+def test_extents_fit_the_engine() -> None:
+    assert init(2**63 - 1, seed=1).shape == (2**63 - 1,)
+    with pytest.raises(UninitializedNodeError, match="extents"):
+        init(2**63, seed=1)

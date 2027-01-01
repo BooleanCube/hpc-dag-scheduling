@@ -10,6 +10,7 @@ from numpy_engine import evaluate, run
 
 import frontend as fe
 from frontend import DimensionalityError, Graph, Node, ShapeMismatchError, init
+from frontend.dtypes import DTYPES, DType
 
 Array = npt.NDArray[Any]
 RNG = np.random.default_rng(4)
@@ -68,10 +69,52 @@ def test_rolling_with_a_guard(window: int) -> None:
         assert np.allclose(run(node, x=X, y=Y), expected, rtol=1e-6, atol=1e-6)
 
 
-def test_a_constant_series_gives_zero_not_nan() -> None:
-    flat = np.ones((40, 3))
-    for node in (fe.rolling_corr(x, y, 5), fe.rolling_beta(y, x, 5), fe.rolling_zscore(x, 5)):
-        assert np.allclose(run(node, x=flat, y=Y), 0, atol=1e-6)
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("value", [1.0, 0.7, 1.1, 100.1, 12345.6])
+def test_a_constant_series_gives_zero_not_nan(value: float, dtype: DType) -> None:
+    """Values such as 0.7 matter: unlike 1, their sums and squares are rounded."""
+    a, b = (init((40, 3), seed=1, dtype=dtype, name=name) for name in "xy")
+    flat = np.full((40, 3), value)
+    for node in (fe.rolling_corr(a, b, 20), fe.rolling_beta(b, a, 20), fe.rolling_zscore(a, 20)):
+        assert np.array_equal(run(node, x=flat, y=Y), np.zeros((21, 3)))
+    assert np.allclose(run(fe.rolling_std(a, 20), x=flat), 1e-6)
+    assert np.allclose(run(fe.corr(a, b), x=flat, y=Y), 0, atol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_a_price_that_stops_moving_gives_no_nan(dtype: DType) -> None:
+    prices = 100 + np.cumsum(np.random.default_rng(5).standard_normal((60, 200)), axis=0)
+    prices[35:] = prices[35]
+    node = init((60, 200), seed=1, dtype=dtype, name="p")
+    for result in (fe.rolling_var(node, 20), fe.rolling_std(node, 20)):
+        assert (run(result, p=prices) >= 0).all()
+
+
+@pytest.mark.parametrize("scale", [1e-4, 1.0, 1e3])
+@pytest.mark.parametrize("offset", [0.0, 1e6])
+def test_statistics_do_not_depend_on_scale_or_offset(scale: float, offset: float) -> None:
+    """Basis-point returns and price levels must both work with the default ``epsilon``."""
+    a, b = X * scale + offset, Y * scale + offset
+
+    def corr(p: Array, q: Array) -> Any:
+        return covariance(p, q) / (p.std(0) * q.std(0))
+
+    for node, expected in (
+        (fe.rolling_corr(x, y, 20), rolling(corr, 20, a, b)),
+        (fe.rolling_std(x, 20) / scale, rolling(lambda p: p.std(0) / scale, 20, a)),
+        (fe.corr(x, y), corr(a, b)[None]),
+    ):
+        assert np.allclose(run(node, x=a, y=b), expected, rtol=1e-3, atol=1e-3)
+
+
+def test_epsilon_is_added_to_the_variance() -> None:
+    """With a large ``epsilon``, where it enters the formula shows in the result."""
+    var_x, var_y = (rolling(lambda a: a.var(0), 20, values) for values in (X, Y))
+    cov = rolling(covariance, 20, X, Y)
+    std = run(fe.rolling_std(x, 20, epsilon=0.5), x=X)
+    assert np.allclose(std, np.sqrt(var_x + 0.5))
+    corr = run(fe.rolling_corr(x, y, 20, epsilon=0.5), x=X, y=Y)
+    assert np.allclose(corr, cov / np.sqrt((var_x + 0.5) * (var_y + 0.5)))
 
 
 def test_a_huge_value_does_not_spoil_later_windows() -> None:
@@ -114,8 +157,11 @@ def test_cumulative(rows: int) -> None:
     assert np.allclose(run(fe.ewma(node, 7), n=values), averages)
 
 
-def test_ewm_volatility_of_constant_size_returns() -> None:
+def test_ewm_volatility() -> None:
     assert np.allclose(run(fe.ewm_volatility(x, 7), x=0.02 * np.sign(X)), 0.02)
+    weights = 0.5 ** (np.arange(39, -1, -1) / 7)
+    expected = np.sqrt(weights @ X**2 / weights.sum())
+    assert np.allclose(run(fe.ewm_volatility(x, 7), x=X)[-1], expected)
 
 
 def test_nothing_looks_ahead() -> None:
@@ -133,6 +179,9 @@ def test_nothing_looks_ahead() -> None:
         fe.ewma(x, 5),
         fe.rolling_mean(x, 6),
         fe.rolling_zscore(x, 6),
+        fe.rolling_std(x, 6),
+        fe.rolling_corr(x, x * x, 6),
+        fe.rolling_beta(x, x * x, 6),
         fe.rolling_max(x, 6),
         fe.rolling_weighted_sum(x, [1, 2, 3]),
     ):
@@ -145,6 +194,7 @@ def test_vectors_work_too() -> None:
     v = init(6, seed=1, name="v")
     assert run(fe.rolling_sum(v, 3), v=np.arange(6.0)).tolist() == [3, 6, 9, 12]
     assert run(fe.cumulative_sum(v), v=np.arange(6.0)).tolist() == [0, 1, 3, 6, 10, 15]
+    assert np.allclose(run(fe.rolling_var(v, 3), v=np.arange(6.0)), 2 / 3)
 
 
 @pytest.mark.parametrize("rows", [1, 2, 7, 64])

@@ -76,6 +76,7 @@ def test_power_of_zero_is_ones_and_forgets_the_operand() -> None:
     node = a**0
     assert node.inputs == ()
     assert np.array_equal(run(node), np.ones((3, 4)))
+    assert (init(2, seed=1, dtype="float32") ** 0).dtype == "float32"
 
 
 @pytest.mark.parametrize("exponent", [2, 3, 15, 16, 100, 1000, 1024])
@@ -129,7 +130,7 @@ def test_other_mistakes() -> None:
         a[:, :, 0:1]
     with pytest.raises(DimensionalityError):
         a[:, :, :]
-    for empty_or_outside in (slice(2, 2), slice(0, 4), slice(-4, 2), slice(5, None)):
+    for empty_or_outside in (slice(2, 2), slice(0), slice(0, 4), slice(-4, 2), slice(5, None)):
         with pytest.raises(ShapeMismatchError):
             a[empty_or_outside]
 

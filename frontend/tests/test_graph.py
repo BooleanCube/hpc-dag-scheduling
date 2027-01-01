@@ -19,6 +19,7 @@ from frontend import (
     UninitializedNodeError,
     emit,
     init,
+    label,
 )
 from frontend.primitives import add
 
@@ -224,3 +225,44 @@ def test_every_build_error_has_one_base_class() -> None:
     ):
         assert issubclass(error, DagBuildError)
         assert not issubclass(error, ValueError | TypeError)
+
+
+def test_changing_a_document_does_not_change_the_graph() -> None:
+    graph = example()
+    before = json.dumps(graph.serialize(include_timestamp=False))
+    graph.serialize()["nodes"][0]["shape"].append(7)
+    assert json.dumps(graph.serialize(include_timestamp=False)) == before
+
+
+def test_to_json_is_stable_and_takes_any_path(tmp_path: Path) -> None:
+    first, second = tmp_path / "a.json", tmp_path / "b.json"
+    graph = Graph([init(2, seed=1)], dag_id="d", description="Café σ")
+    graph.to_json(first, include_timestamp=False)
+    graph.to_json(str(second), include_timestamp=False)
+    assert first.read_bytes() == second.read_bytes()
+    document = json.loads(first.read_text(encoding="utf-8"))
+    assert document["metadata"]["description"] == "Café σ"
+    assert "created_at" not in document["metadata"]
+
+
+def test_nan_is_never_written(tmp_path: Path) -> None:
+    node = init(2, seed=1) * 2
+    node.fields["factor"] = float("nan")  # no operator allows this
+    with pytest.raises(ValueError, match="JSON compliant"):
+        Graph([node], dag_id="d").to_json(tmp_path / "dag.json")
+
+
+def test_description_must_be_text() -> None:
+    with pytest.raises(TypeError, match="description"):
+        Graph([init(2, seed=1)], dag_id="d", description=3)  # type: ignore[arg-type]
+
+
+def test_a_label_wins_over_a_name() -> None:
+    with label("block"):
+        node = init(2, seed=1, name="n")
+    assert Graph([node], dag_id="d").serialize()["nodes"][0]["label"] == "block"
+
+
+def test_a_cycle_behind_a_second_output_is_found() -> None:
+    with pytest.raises(CyclicDependencyError):
+        Graph([init(2, seed=1), TestCycles.ring(2)[0]], dag_id="d").nodes()

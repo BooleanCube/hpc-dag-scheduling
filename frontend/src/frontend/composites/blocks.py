@@ -7,7 +7,7 @@ but the same data as 8 blocks of rows can. A blocked matrix is simply a list of 
 from collections.abc import Sequence
 
 from frontend.node import Node, composite
-from frontend.primitives import concat, slice_axis
+from frontend.primitives import concat, require_axis, require_matrix, slice_axis
 
 
 def split_range(length: int, parts: int) -> list[tuple[int, int]]:
@@ -49,8 +49,8 @@ def split(x: Node, parts: int, axis: int = 0) -> list[Node]:
         DimensionalityError: If the axis does not exist.
         ValueError: If there are more blocks than indices.
     """
-    extent = x.shape[axis] if axis in range(len(x.shape)) else 1
-    ranges = split_range(extent, parts)
+    require_axis("split", x, axis)
+    ranges = split_range(x.shape[axis], parts)
     return [slice_axis(x, start, stop, axis) for start, stop in ranges]
 
 
@@ -75,6 +75,8 @@ def reblock(blocks: Sequence[Node], ranges: Sequence[tuple[int, int]], axis: int
         ShapeMismatchError: If the blocks do not fit together, or a range reaches outside them.
         ValueError: If there are fewer than 2 blocks.
     """
+    for block in blocks:
+        require_matrix("reblock", block)
     return [
         concat([slice_axis(block, start, stop, axis) for block in blocks], axis=1 - axis)
         for start, stop in ranges

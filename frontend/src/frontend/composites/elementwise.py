@@ -1,4 +1,8 @@
-"""Functions applied to every element separately. All keep the shape of their input."""
+"""Functions applied to every element separately. All keep the shape of their input.
+
+The accuracies stated here are for ``float64``. ``float32`` carries about 7 digits, and ``exp``,
+``log`` and what is built on them lose one or two of those: expect errors near 1e-5.
+"""
 
 import math
 from typing import Final, Literal
@@ -6,7 +10,7 @@ from typing import Final, Literal
 from frontend.composites.constants import ones
 from frontend.composites.reductions import sum_tree
 from frontend.node import Node, composite, is_integer, is_number, repeated_squaring
-from frontend.primitives import sqrt
+from frontend.primitives import require_nodes, sqrt
 
 Series = Literal["sin", "cos", "sinh", "cosh", "exp"]
 """Functions :func:`maclaurin` can expand."""
@@ -94,7 +98,9 @@ def clip(x: Node, low: float, high: float) -> Node:
         high: Largest value allowed.
 
     Returns:
-        The limited tensor.
+        The limited tensor, as accurate as :func:`maximum`. So a limit can be exceeded by a rounding
+        error: add a small number before taking ``sqrt(1 - c * c)``. Elements above about 1e15 in
+        size (1e6 for ``float32``) give wrong results.
 
     Raises:
         ValueError: If ``low`` is not below ``high``.
@@ -132,7 +138,8 @@ def where(condition: Node, a: Node, b: Node) -> Node:
         b: Values where the condition is 0.
 
     Returns:
-        The chosen values. Both ``a`` and ``b`` are always computed.
+        The chosen values, accurate to the rounding error of whichever of ``a`` and ``b`` is larger
+        in size. Both are always computed.
     """
     return b + condition * (a - b)
 
@@ -147,6 +154,7 @@ def floor(x: Node) -> Node:
     Returns:
         The largest integer not above each element, as a float.
     """
+    require_nodes("floor", x)
     return x - x % 1
 
 
@@ -204,6 +212,7 @@ def maclaurin(function: Series, x: Node, terms: int) -> Node:
         raise ValueError(f"maclaurin: function must be one of {[*_SERIES]}, got {function!r}")
     if not is_integer(terms) or terms < 1:
         raise ValueError(f"maclaurin: terms must be a positive integer, got {terms!r}")
+    require_nodes("maclaurin", x)
     first, step, ratio = _SERIES[function]
     if first + step * (terms - 1) > 170:
         raise ValueError(f"maclaurin: {terms} terms need a factorial too large for a float")
@@ -281,10 +290,10 @@ def sin(x: Node) -> Node:
     """Take the sine. 45 nodes.
 
     Args:
-        x: Angles in radians, of any size.
+        x: Angles in radians.
 
     Returns:
-        ``sin(x)``, with an error of about 1e-14 for moderate angles.
+        ``sin(x)``, with an error of about 1e-14 for moderate angles and 1e-7 at 1e9.
     """
     return maclaurin("sin", _wrapped(x), 13)
 
@@ -294,10 +303,10 @@ def cos(x: Node) -> Node:
     """Take the cosine. 45 nodes.
 
     Args:
-        x: Angles in radians, of any size.
+        x: Angles in radians.
 
     Returns:
-        ``cos(x)``, with an error of about 1e-13 for moderate angles.
+        ``cos(x)``, with an error of about 1e-13 for moderate angles and 1e-7 at 1e9.
     """
     return maclaurin("cos", _wrapped(x), 13)
 
@@ -336,7 +345,8 @@ def sigmoid(x: Node) -> Node:
     """Map to ``(0, 1)`` with the logistic function. 69 nodes.
 
     Args:
-        x: Operand, of any size. It is limited to 40 first, where the result is 1 to 17 digits.
+        x: Operand, up to about 1e15 in size (1e6 for ``float32``). It is limited to 40 first,
+            where the result is 1 to 17 digits.
 
     Returns:
         ``1 / (1 + exp(-x))``.
@@ -349,7 +359,7 @@ def tanh(x: Node) -> Node:
     """Map to ``(-1, 1)`` with the hyperbolic tangent. 74 nodes.
 
     Args:
-        x: Operand, of any size.
+        x: Operand, with the limits of :func:`sigmoid`.
 
     Returns:
         ``tanh(x)``.
@@ -362,7 +372,8 @@ def normal_pdf(x: Node) -> Node:
     """Evaluate the standard normal density. 65 nodes.
 
     Args:
-        x: Operand, of any size. It is limited to 10 first, where the density is about 1e-22.
+        x: Operand, up to about 1e15 in size (1e6 for ``float32``). It is limited to 10 first,
+            where the density is about 1e-22.
 
     Returns:
         ``exp(-x**2 / 2) / sqrt(2 * pi)``.
@@ -378,10 +389,11 @@ def normal_cdf(x: Node) -> Node:
     Uses formula 26.2.17 of Abramowitz and Stegun, *Handbook of Mathematical Functions*.
 
     Args:
-        x: Operand, of any size.
+        x: Operand, with the limits of :func:`normal_pdf`.
 
     Returns:
-        The probability that a standard normal variable is below ``x``, to within 7.5e-8.
+        The probability that a standard normal variable is below ``x``, to within 7.5e-8, or about
+        2e-6 for ``float32``.
     """
     size = absolute(x)
     t = 1 / (size * 0.2316419 + 1)

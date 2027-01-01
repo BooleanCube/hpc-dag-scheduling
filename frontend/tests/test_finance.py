@@ -10,6 +10,7 @@ from numpy_engine import evaluate, run
 
 import frontend as fe
 from frontend import DimensionalityError, Graph, ShapeMismatchError, init
+from frontend.dtypes import DTYPES, DType
 
 RNG = np.random.default_rng(8)
 S, F = RNG.standard_normal((12, 30)), RNG.standard_normal((12, 30))
@@ -93,9 +94,12 @@ def test_performance() -> None:
     expected = R.mean(0) / R.std(0) * math.sqrt(252)
     assert np.allclose(run(fe.sharpe_ratio(r, epsilon=1e-18), r=R), [expected])
     wealth = np.cumprod(1 + R, axis=0)
-    expected = wealth / np.maximum.accumulate(wealth, axis=0) - 1
+    expected = wealth / np.maximum(np.maximum.accumulate(wealth, axis=0), 1) - 1
     assert np.allclose(run(fe.drawdown(r), r=R), expected, atol=1e-12)
     assert np.allclose(run(fe.max_drawdown(r), r=R), [expected.min(0)], atol=1e-12)
+    first_day_loss = init((3, 1), seed=8, name="loss")
+    worst = run(fe.max_drawdown(first_day_loss), loss=np.array([[-0.5], [0.1], [0.1]]))
+    assert np.allclose(worst, -0.5)
 
 
 def test_tail_risk() -> None:
@@ -189,6 +193,9 @@ def test_split_and_reblock_rearrange_without_changing() -> None:
         (ValueError, lambda: fe.split_range(3, 0)),
         (ValueError, lambda: fe.split(s, 13)),
         (DimensionalityError, lambda: fe.split(s, 1, axis=2)),
+        (DimensionalityError, lambda: fe.split(s, 2, axis=-1)),
+        (DimensionalityError, lambda: fe.split(init((), seed=1), 2)),
+        (DimensionalityError, lambda: fe.reblock([init((2, 2, 2), seed=1)] * 2, [(0, 1)], axis=1)),
         (ValueError, lambda: fe.reblock([s], [(0, 1)], axis=1)),
         (ShapeMismatchError, lambda: fe.reblock([s, s], [(0, 31)], axis=1)),
         (DimensionalityError, lambda: fe.value_at_risk(s)),
@@ -197,6 +204,14 @@ def test_split_and_reblock_rearrange_without_changing() -> None:
         (DimensionalityError, lambda: fe.portfolio_volatility(init(5, seed=1), fe.covariance(r))),
         (ValueError, lambda: fe.shrink(fe.covariance(r), 1.5)),
         (ShapeMismatchError, lambda: fe.neutralize(s, r)),
+        (DimensionalityError, lambda: fe.neutralize(s, init(30, seed=1))),
+        (DimensionalityError, lambda: fe.shrink(init((), seed=1), 0.1)),
+        (DimensionalityError, lambda: fe.minimum_variance_weights(init((), seed=1))),
+        (DimensionalityError, lambda: fe.zscore(init(5, seed=1))),
+        (DimensionalityError, lambda: fe.zscore(s, axis=2)),
+        (DimensionalityError, lambda: fe.corr(init(5, seed=1), init(5, seed=2))),
+        (TypeError, lambda: fe.corr(s, s, axis=None)),  # type: ignore[arg-type]
+        (TypeError, lambda: fe.zscore(s, axis=True)),
         (ValueError, lambda: fe.black_scholes(s, s, s, rate=0, maturity=0)),
         (ValueError, lambda: fe.black_scholes(s, s, s, rate=0, maturity=1, kind="x")),  # type: ignore[arg-type]
     ],
@@ -204,3 +219,28 @@ def test_split_and_reblock_rearrange_without_changing() -> None:
 def test_misuse(error: type[Exception], call: Callable[[], Any]) -> None:
     with pytest.raises(error):
         call()
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("scale", [1e-4, 1.0, 1e6])
+def test_neutralize_ignores_units_and_redundant_exposures(scale: float, dtype: DType) -> None:
+    signal = init(S.shape, seed=1, dtype=dtype, name="s")
+    exposures = init((30, 3), seed=2, dtype=dtype, name="e")
+    values = np.hstack([E[:, :2], E[:, :1]]) * scale  # the last column repeats the first
+    got = run(fe.neutralize(signal, exposures), s=S, e=values)
+    kept = E[:, :2]
+    expected = S - S @ kept @ np.linalg.inv(kept.T @ kept) @ kept.T
+    assert np.allclose(got, expected, atol=1e-6 if dtype == "float64" else 1e-2)
+
+
+def test_shrink_at_its_limits() -> None:
+    cov = np.cov(R.T)
+    c = init(cov.shape, seed=1, name="c")
+    assert np.allclose(run(fe.shrink(c, 0), c=cov), cov)
+    assert np.allclose(run(fe.shrink(c, 1), c=cov), np.diag(np.diag(cov)))
+
+
+def test_expected_shortfall_rounds_the_number_of_cases() -> None:
+    profits = np.arange(17.0)
+    p = init(17, seed=1, name="p")
+    assert np.allclose(run(fe.expected_shortfall(p, 0.9), p=profits), -0.5)  # 1.7 cases, so 2

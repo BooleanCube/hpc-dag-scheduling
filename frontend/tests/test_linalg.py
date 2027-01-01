@@ -104,6 +104,8 @@ def test_leading_eigenvectors() -> None:
         (ValueError, lambda: fe.matpow(a, 2.0)),  # type: ignore[arg-type]
         (ValueError, lambda: fe.matpow(a, False)),
         (ValueError, lambda: fe.leading_eigenvectors(a, 2, seed=1, iterations=0)),
+        (ValueError, lambda: fe.leading_eigenvectors(a, 2, seed=1, iterations=True)),
+        (ValueError, lambda: fe.leading_eigenvectors(a, 2, seed=1, iterations=2.5)),  # type: ignore[arg-type]
     ],
 )
 def test_misuse(error: type[Exception], call: Callable[[], Any]) -> None:

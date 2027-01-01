@@ -8,7 +8,7 @@ Error messages have the form ``operation: problem, got what was passed``.
 """
 
 import math
-import sys
+import struct
 from collections.abc import Sequence
 
 from frontend.dtypes import DISTRIBUTIONS, DTYPES, Distribution, DType, OpName, Shape, promote
@@ -18,23 +18,42 @@ from frontend.node import Node, is_integer, is_number
 MAX_RANK = 8
 """Most dimensions a tensor can have."""
 
+MAX_EXTENT = 2**63 - 1
+"""Largest extent: what the engine's 64-bit integers can hold."""
+
 MAX_SEED = 2**64 - 1
 """Largest seed."""
 
 
-def _flops(count: int) -> float:
-    """Convert an operation count to a float, capped at the largest finite one.
+def _as_stored(op: str, setting: str, value: float, dtype: DType) -> float:
+    """Return a number as the engine will use it, rounded to the operand's dtype.
 
     Args:
-        count: Exact count, which can exceed the float range for absurdly large shapes.
+        op: Operation name, for the message.
+        setting: What the number is, for the message.
+        value: The number.
+        dtype: Element type of the operand.
 
     Returns:
-        The count as a float.
+        The rounded number.
+
+    Raises:
+        TypeError: If ``value`` is not a number.
+        ValueError: If it is NaN, infinite, or too large for the dtype.
     """
-    return float(min(count, int(sys.float_info.max)))
+    if not is_number(value):
+        raise TypeError(f"{op}: {setting} must be a number, got {value!r}")
+    try:
+        code = "f" if dtype == "float32" else "d"
+        stored: float = struct.unpack(code, struct.pack(code, value))[0]
+    except (OverflowError, struct.error):
+        stored = math.inf
+    if not math.isfinite(stored):
+        raise ValueError(f"{op}: {setting} must be finite in {dtype}, got {value!r}")
+    return stored
 
 
-def _require_nodes(op: str, *operands: Node) -> None:
+def require_nodes(op: str, *operands: Node) -> None:
     """Check that every operand is a node.
 
     Args:
@@ -49,7 +68,7 @@ def _require_nodes(op: str, *operands: Node) -> None:
             raise TypeError(f"{op}: operands must be nodes, got {type(operand).__name__}")
 
 
-def _require_matrix(op: str, matrix: Node, *, square: bool = False) -> None:
+def require_matrix(op: str, matrix: Node, *, square: bool = False) -> None:
     """Check that a node is a matrix.
 
     Args:
@@ -67,7 +86,7 @@ def _require_matrix(op: str, matrix: Node, *, square: bool = False) -> None:
         raise ShapeMismatchError(f"{op}: needs a square matrix, got {matrix!r}")
 
 
-def _require_axis(op: str, x: Node, axis: int) -> None:
+def require_axis(op: str, x: Node, axis: int) -> None:
     """Check that an axis exists.
 
     Args:
@@ -137,8 +156,10 @@ def init(
     extents = tuple(shape) if isinstance(shape, Sequence) else (shape,)
     if len(extents) > MAX_RANK:
         raise UninitializedNodeError(f"init: at most {MAX_RANK} dimensions, got {extents}")
-    if not all(is_integer(extent) and extent >= 1 for extent in extents):
-        raise UninitializedNodeError(f"init: extents must be positive integers, got {extents}")
+    if not all(is_integer(extent) and 1 <= extent <= MAX_EXTENT for extent in extents):
+        raise UninitializedNodeError(
+            f"init: extents must be integers from 1 to 2**63 - 1, got {extents}"
+        )
     if seed is None:
         raise UninitializedNodeError("init: a seed is required")
     if not is_integer(seed) or not 0 <= seed <= MAX_SEED:
@@ -150,7 +171,7 @@ def init(
     if distribution == "eye" and (len(extents) != 2 or extents[0] != extents[1]):
         raise UninitializedNodeError(f"init: 'eye' needs a square matrix shape, got {extents}")
     fields = {"seed": seed, "shape": list(extents), "distribution": distribution}
-    node = Node("init", (), extents, dtype, fields=fields, est_flops=_flops(math.prod(extents)))
+    node = Node("init", (), extents, dtype, fields=fields, est_flops=float(math.prod(extents)))
     return node if name is None else node.named(name)
 
 
@@ -174,11 +195,11 @@ def _elementwise(op: OpName, left: Node, right: Node) -> Node:
         TypeError: If an operand is not a node.
         ShapeMismatchError: If the shapes differ.
     """
-    _require_nodes(op, left, right)
+    require_nodes(op, left, right)
     if left.shape != right.shape:
         raise ShapeMismatchError(f"{op}: shapes must match exactly, got {left!r} and {right!r}")
     dtype = promote(left.dtype, right.dtype)
-    return Node(op, (left, right), left.shape, dtype, est_flops=_flops(math.prod(left.shape)))
+    return Node(op, (left, right), left.shape, dtype, est_flops=float(math.prod(left.shape)))
 
 
 def add(left: Node, right: Node) -> Node:
@@ -240,24 +261,19 @@ def scale(x: Node, factor: float) -> Node:
 
     Args:
         x: Operand.
-        factor: Finite number.
+        factor: Number that is finite in the dtype of ``x``.
 
     Returns:
         A ``scale`` node. The dtype of ``x`` is kept.
 
     Raises:
         TypeError: If ``factor`` is not a number.
-        ValueError: If ``factor`` is NaN or infinite.
+        ValueError: If ``factor`` is NaN, infinite or too large for the dtype.
     """
-    _require_nodes("scale", x)
-    if not is_number(factor):
-        raise TypeError(f"scale: factor must be a number, got {factor!r}")
-    if not math.isfinite(factor):
-        raise ValueError(f"scale: factor must be finite, got {factor!r}")
+    require_nodes("scale", x)
+    _as_stored("scale", "factor", factor, x.dtype)
     fields = {"factor": float(factor)}
-    return Node(
-        "scale", (x,), x.shape, x.dtype, fields=fields, est_flops=_flops(math.prod(x.shape))
-    )
+    return Node("scale", (x,), x.shape, x.dtype, fields=fields, est_flops=float(math.prod(x.shape)))
 
 
 def mod(x: Node, modulus: float) -> Node:
@@ -265,23 +281,22 @@ def mod(x: Node, modulus: float) -> Node:
 
     Args:
         x: Operand.
-        modulus: Positive finite number.
+        modulus: Number that is positive and finite in the dtype of ``x``.
 
     Returns:
-        A ``mod`` node with values in ``[0, modulus)``, as in Python and NumPy.
+        A ``mod`` node with values in ``[0, modulus)``, as in Python and NumPy. Rounding can turn a
+        tiny negative element into ``modulus`` itself.
 
     Raises:
         TypeError: If ``modulus`` is not a number.
         ValueError: If ``modulus`` is not positive and finite.
     """
-    _require_nodes("mod", x)
-    if not is_number(modulus):
-        raise TypeError(f"mod: modulus must be a number, got {modulus!r}")
-    if not (math.isfinite(modulus) and modulus > 0):
-        raise ValueError(f"mod: modulus must be positive and finite, got {modulus!r}")
+    require_nodes("mod", x)
+    if not _as_stored("mod", "modulus", modulus, x.dtype) > 0:
+        raise ValueError(f"mod: modulus must be positive in {x.dtype}, got {modulus!r}")
     fields = {"modulus": float(modulus)}
     # Two operations per element: a division, then a correction to make the result non-negative.
-    cost = _flops(2 * math.prod(x.shape))
+    cost = float(2 * math.prod(x.shape))
     return Node("mod", (x,), x.shape, x.dtype, fields=fields, est_flops=cost)
 
 
@@ -296,8 +311,8 @@ def sqrt(x: Node) -> Node:
     Returns:
         A ``sqrt`` node.
     """
-    _require_nodes("sqrt", x)
-    return Node("sqrt", (x,), x.shape, x.dtype, est_flops=_flops(math.prod(x.shape)))
+    require_nodes("sqrt", x)
+    return Node("sqrt", (x,), x.shape, x.dtype, est_flops=float(math.prod(x.shape)))
 
 
 # ------------------------------------------------------------------------------------------------
@@ -319,7 +334,7 @@ def dot_product(left: Node, right: Node) -> Node:
         DimensionalityError: If an operand is not a vector or matrix.
         ShapeMismatchError: If the inner extents differ.
     """
-    _require_nodes("dot_product", left, right)
+    require_nodes("dot_product", left, right)
     if len(left.shape) not in (1, 2) or len(right.shape) not in (1, 2):
         raise DimensionalityError(
             f"dot_product: needs vectors or matrices, got {left!r} and {right!r}"
@@ -330,7 +345,7 @@ def dot_product(left: Node, right: Node) -> Node:
             f"got {left!r} and {right!r}"
         )
     shape: Shape = left.shape[:-1] + right.shape[1:]
-    cost = _flops(2 * math.prod(shape) * right.shape[0])
+    cost = float(2 * math.prod(shape) * right.shape[0])
     dtype = promote(left.dtype, right.dtype)
     return Node("dot_product", (left, right), shape, dtype, est_flops=cost)
 
@@ -349,7 +364,7 @@ def cross_product(left: Node, right: Node) -> Node:
         DimensionalityError: If an operand is not a vector of length 3.
         ShapeMismatchError: If both are vectors but their lengths differ.
     """
-    _require_nodes("cross_product", left, right)
+    require_nodes("cross_product", left, right)
     if len(left.shape) == len(right.shape) == 1 and left.shape != right.shape:
         raise ShapeMismatchError(f"cross_product: lengths differ, got {left!r} and {right!r}")
     if left.shape != (3,) or right.shape != (3,):
@@ -372,10 +387,10 @@ def transpose(matrix: Node) -> Node:
     Raises:
         DimensionalityError: If the operand is not a matrix.
     """
-    _require_nodes("transpose", matrix)
-    _require_matrix("transpose", matrix)
+    require_nodes("transpose", matrix)
+    require_matrix("transpose", matrix)
     rows, columns = matrix.shape
-    cost = _flops(rows * columns)
+    cost = float(rows * columns)
     return Node("transpose", (matrix,), (columns, rows), matrix.dtype, est_flops=cost)
 
 
@@ -396,14 +411,17 @@ def cholesky(matrix: Node) -> Node:
         ShapeMismatchError: If it is not square.
         ValueError: If it is an ``init`` other than ``eye``, which is not positive-definite.
     """
-    _require_nodes("cholesky", matrix)
-    _require_matrix("cholesky", matrix, square=True)
-    if matrix.shape[0] > 1 and _is_input(matrix, "uniform", "normal", "zeros", "ones"):
+    require_nodes("cholesky", matrix)
+    require_matrix("cholesky", matrix, square=True)
+    unusable: tuple[Distribution, ...] = ("zeros",)
+    if matrix.shape[0] > 1:
+        unusable = ("uniform", "normal", "zeros", "ones")
+    if _is_input(matrix, *unusable):
         raise ValueError(
             f"cholesky: a {matrix.fields['distribution']!r} input is not positive-definite; "
             f"factor x.T @ x plus a multiple of eye instead, got {matrix!r}"
         )
-    cost = _flops(matrix.shape[0] ** 3) / 3
+    cost = matrix.shape[0] ** 3 / 3
     return Node("cholesky", (matrix,), matrix.shape, matrix.dtype, est_flops=cost)
 
 
@@ -422,24 +440,27 @@ def solve_triangular(lower: Node, rhs: Node, *, transpose: bool = False) -> Node
         TypeError: If ``transpose`` is not a ``bool``.
         DimensionalityError: If ``lower`` is not a matrix, or ``rhs`` not a vector or matrix.
         ShapeMismatchError: If ``lower`` is not square, or the row counts differ.
+        ZeroDivisionError: If ``lower`` is a ``zeros`` input.
     """
-    _require_nodes("solve_triangular", lower, rhs)
+    require_nodes("solve_triangular", lower, rhs)
     if not isinstance(transpose, bool):
         raise TypeError(f"solve_triangular: transpose must be a bool, got {transpose!r}")
-    _require_matrix("solve_triangular", lower, square=True)
+    require_matrix("solve_triangular", lower, square=True)
     if len(rhs.shape) not in (1, 2):
         raise DimensionalityError(
             f"solve_triangular: right-hand side must be a vector or matrix, got {rhs!r}"
         )
     if lower.shape[0] != rhs.shape[0]:
         raise ShapeMismatchError(f"solve_triangular: row counts differ, got {lower!r} and {rhs!r}")
+    if _is_input(lower, "zeros"):
+        raise ZeroDivisionError(f"solve_triangular: the diagonal is all zeros, got {lower!r}")
     return Node(
         "solve_triangular",
         (lower, rhs),
         rhs.shape,
         promote(lower.dtype, rhs.dtype),
         fields={"transpose": transpose},
-        est_flops=_flops(lower.shape[0] * math.prod(rhs.shape)),
+        est_flops=float(lower.shape[0] * math.prod(rhs.shape)),
     )
 
 
@@ -465,8 +486,8 @@ def slice_axis(x: Node, start: int, stop: int, axis: int = 0) -> Node:
         DimensionalityError: If the axis does not exist.
         ShapeMismatchError: If the range is empty or reaches outside the tensor.
     """
-    _require_nodes("slice", x)
-    _require_axis("slice", x, axis)
+    require_nodes("slice", x)
+    require_axis("slice", x, axis)
     if not is_integer(start) or not is_integer(stop):
         raise TypeError(f"slice: bounds must be integers, got {start!r} and {stop!r}")
     if not 0 <= start < stop <= x.shape[axis]:
@@ -475,7 +496,7 @@ def slice_axis(x: Node, start: int, stop: int, axis: int = 0) -> Node:
         )
     shape = (*x.shape[:axis], stop - start, *x.shape[axis + 1 :])
     fields = {"axis": axis, "start": start, "stop": stop}
-    cost = _flops(math.prod(shape))
+    cost = float(math.prod(shape))
     return Node("slice", (x,), shape, x.dtype, fields=fields, est_flops=cost)
 
 
@@ -495,11 +516,11 @@ def concat(parts: Sequence[Node], axis: int = 0) -> Node:
         ShapeMismatchError: If the shapes differ other than along ``axis``.
     """
     parts = tuple(parts)
-    _require_nodes("concat", *parts)
+    require_nodes("concat", *parts)
     if len(parts) < 2:
         raise ValueError(f"concat: needs at least 2 parts, got {len(parts)}")
     first = parts[0]
-    _require_axis("concat", first, axis)
+    require_axis("concat", first, axis)
     for part in parts[1:]:
         if len(part.shape) != len(first.shape):
             raise DimensionalityError(
@@ -516,7 +537,7 @@ def concat(parts: Sequence[Node], axis: int = 0) -> Node:
     joined = sum(part.shape[axis] for part in parts)
     shape = (*first.shape[:axis], joined, *first.shape[axis + 1 :])
     dtype = promote(*(part.dtype for part in parts))
-    cost = _flops(math.prod(shape))
+    cost = float(math.prod(shape))
     return Node("concat", parts, shape, dtype, fields={"axis": axis}, est_flops=cost)
 
 
@@ -530,7 +551,7 @@ def _sort_flops(x: Node, axis: int) -> float:
     Returns:
         The element count times ``ceil(log2(length))``.
     """
-    return _flops(math.prod(x.shape) * (x.shape[axis] - 1).bit_length())
+    return float(math.prod(x.shape) * (x.shape[axis] - 1).bit_length())
 
 
 def sort(x: Node, axis: int = 0) -> Node:
@@ -546,8 +567,8 @@ def sort(x: Node, axis: int = 0) -> Node:
     Raises:
         DimensionalityError: If the axis does not exist.
     """
-    _require_nodes("sort", x)
-    _require_axis("sort", x, axis)
+    require_nodes("sort", x)
+    require_axis("sort", x, axis)
     cost = _sort_flops(x, axis)
     return Node("sort", (x,), x.shape, x.dtype, fields={"axis": axis}, est_flops=cost)
 
@@ -555,7 +576,8 @@ def sort(x: Node, axis: int = 0) -> Node:
 def pct_rank(x: Node, axis: int = 1) -> Node:
     """Replace every element by its rank along one axis, scaled to ``[0, 1]``.
 
-    The smallest element gets 0 and the largest gets 1. Ties keep their order.
+    The smallest element gets 0 and the largest gets 1. Equal elements get different ranks, in the
+    order they appear.
 
     Args:
         x: Operand.
@@ -568,8 +590,8 @@ def pct_rank(x: Node, axis: int = 1) -> Node:
         DimensionalityError: If the axis does not exist.
         ShapeMismatchError: If the axis has length 1.
     """
-    _require_nodes("pct_rank", x)
-    _require_axis("pct_rank", x, axis)
+    require_nodes("pct_rank", x)
+    require_axis("pct_rank", x, axis)
     if x.shape[axis] < 2:
         raise ShapeMismatchError(f"pct_rank: axis {axis} needs length 2 or more, got {x!r}")
     cost = _sort_flops(x, axis)

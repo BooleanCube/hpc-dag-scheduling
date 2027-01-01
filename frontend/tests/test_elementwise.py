@@ -73,6 +73,31 @@ def test_functions_that_level_off_accept_any_size() -> None:
             close(fe.sigmoid(x), 1 / (1 + np.exp(-values)), atol=1e-13, at=values)
 
 
+def test_float32_keeps_about_five_digits() -> None:
+    """The reference values are exact, so this pins what the docstrings say about float32."""
+    narrow = init(len(GRID), seed=1, name="x", dtype="float32")
+    values = GRID.astype(np.float32).astype(np.float64)
+    close(fe.exp(narrow), np.exp(values), rtol=3e-5, at=values)
+    close(fe.sin(narrow), np.sin(values), atol=5e-6, at=values)
+    close(fe.tanh(narrow), np.tanh(values), atol=3e-5, at=values)
+    positive = np.logspace(-6, 6, len(GRID)).astype(np.float32).astype(np.float64)
+    close(fe.log(narrow), np.log(positive), atol=5e-5, at=positive)
+
+
+def test_scalars_and_cubes_work_too() -> None:
+    for shape in ((), (2, 3, 4)):
+        values = np.full(shape, 0.5)
+        node = init(shape, seed=1, name="n")
+        assert np.allclose(run(fe.exp(node), n=values), np.exp(values))
+        assert np.allclose(run(fe.clip(node, 0, 0.2), n=values), 0.2)
+
+
+@pytest.mark.parametrize("function", [fe.exp, fe.sin, fe.cos, fe.log, fe.sinh, fe.floor])
+def test_plain_numbers_are_refused(function: Callable[[Any], Any]) -> None:
+    with pytest.raises(TypeError, match="nodes"):
+        function(0.5)
+
+
 SERIES: list[tuple[Any, Callable[[Any], Any], int, int]] = [
     ("sin", np.sin, 1, 2),
     ("cos", np.cos, 0, 2),

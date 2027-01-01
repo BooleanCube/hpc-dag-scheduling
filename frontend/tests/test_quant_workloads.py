@@ -415,7 +415,12 @@ def test_the_second_smoke_script_covers_nine_primitives(tmp_path: Path) -> None:
     env = evaluate(document, {})
     assert all(np.all(np.isfinite(value)) for value in env.values())
     system = env["x"].T @ env["x"] + np.eye(4)
-    close(env[document["outputs"][0]], np.linalg.solve(system, env["b"]))
+    solution, ordered, ranks = (env[key] for key in document["outputs"])
+    close(solution, np.linalg.solve(system, env["b"]))
+    normalized = env["x"] / np.sqrt(env["x"] ** 2 + 1)
+    rotated = np.vstack([normalized[3:], normalized[:3]])
+    close(ordered, np.sort(rotated, axis=0))
+    close(ranks, ref_rank(rotated))
 
 
 @pytest.mark.parametrize("name", SMALL)

@@ -14,7 +14,7 @@ import math
 from collections.abc import Callable, Sequence
 
 from frontend.composites.constants import ones
-from frontend.composites.elementwise import cos, log, maximum, minimum, sin
+from frontend.composites.elementwise import absolute, cos, log, maximum, minimum, sin
 from frontend.composites.reductions import sum_tree
 from frontend.dtypes import DType
 from frontend.exceptions import DimensionalityError, ShapeMismatchError
@@ -24,8 +24,10 @@ from frontend.primitives import concat, sqrt
 EPSILON = 1e-12
 """Added to variances before dividing by them, because a constant series has none.
 
-It also absorbs rounding, which can make a variance slightly negative. Raise it for data much larger
-than 1.
+It should be far below the variances in the data, and above their rounding errors. The default suits
+deviations from about 1e-4 upwards. For smaller data, multiply the data first or lower ``epsilon``:
+otherwise results shrink toward 0. For ``float32``, or data that spreads over thousands, raise it to
+about 1e-6 (``float32``) or 1e-15 (``float64``) times the square of that spread.
 """
 
 
@@ -115,6 +117,9 @@ def pct_change(prices: Node, periods: int = 1) -> Node:
 @composite
 def log_returns(prices: Node, periods: int = 1) -> Node:
     """Turn prices into logarithmic returns. 37 nodes.
+
+    For ``float32`` prices prefer :func:`pct_change`: the error of :func:`log` there, about 1e-5,
+    is large compared with a daily return.
 
     Args:
         prices: History of positive prices.
@@ -328,12 +333,45 @@ def rolling_mean(x: Node, window: int) -> Node:
     return rolling_sum(x, window) / window
 
 
-@composite
-def rolling_cov(x: Node, y: Node, window: int) -> Node:
-    """Take the population covariance of every window. ``3 * R + 7`` nodes.
+def _from_first_row(x: Node) -> Node:
+    """Subtract the first row from every row. 5 nodes.
+
+    Variances and covariances stay the same, but lose far fewer digits when the values are large
+    compared with their spread, as prices are. A constant column becomes exactly 0.
 
     Args:
-        x: First history.
+        x: History.
+
+    Returns:
+        A history of the same shape.
+
+    Raises:
+        DimensionalityError: If ``x`` is not a vector or matrix.
+    """
+    return x - ones((x.shape[0], 1), dtype=x.dtype) @ x[:1]
+
+
+def _window_moments(x: Node, window: int) -> tuple[Node, Node]:
+    """Take the mean and population variance of every window. ``2 * R + 8`` nodes.
+
+    Args:
+        x: History, from :func:`_from_first_row`.
+        window: Rows per window.
+
+    Returns:
+        The means and the variances. Rounding can turn a variance of 0 slightly negative, so the
+        absolute value is taken.
+    """
+    average = rolling_mean(x, window)
+    return average, absolute(rolling_mean(x * x, window) - average * average)
+
+
+@composite
+def rolling_cov(x: Node, y: Node, window: int) -> Node:
+    """Take the population covariance of every window. ``3 * R + 17`` nodes.
+
+    Args:
+        x: First history, a vector or matrix.
         y: Second history, of the same shape.
         window: Rows per window.
 
@@ -342,38 +380,42 @@ def rolling_cov(x: Node, y: Node, window: int) -> Node:
 
     Raises:
         ValueError: If ``window`` is not a positive integer.
+        DimensionalityError: If ``x`` is not a vector or matrix.
         ShapeMismatchError: If the shapes differ, or ``window`` exceeds the number of rows.
     """
+    _require_history("rolling_cov", x, window)
+    _require_history("rolling_cov", y, window)
+    x, y = _from_first_row(x), _from_first_row(y)
     means = rolling_mean(x, window) * rolling_mean(y, window)
     return rolling_mean(x * y, window) - means
 
 
 @composite
 def rolling_var(x: Node, window: int) -> Node:
-    """Take the population variance of every window. ``2 * R + 6`` nodes.
+    """Take the population variance of every window. ``2 * R + 13`` nodes.
 
     Args:
-        x: History.
+        x: History, a vector or matrix.
         window: Rows per window.
 
     Returns:
-        A history with ``window - 1`` fewer rows. Where a window is constant, rounding can make the
-        result slightly negative.
+        A history with ``window - 1`` fewer rows, never negative.
 
     Raises:
         ValueError: If ``window`` is not a positive integer.
+        DimensionalityError: If ``x`` is not a vector or matrix.
         ShapeMismatchError: If ``window`` exceeds the number of rows.
     """
-    average = rolling_mean(x, window)
-    return rolling_mean(x * x, window) - average * average
+    _require_history("rolling_var", x, window)
+    return _window_moments(_from_first_row(x), window)[1]
 
 
 @composite
 def rolling_std(x: Node, window: int, *, epsilon: float = EPSILON) -> Node:
-    """Take the population standard deviation of every window. ``2 * R + 10`` nodes.
+    """Take the population standard deviation of every window. ``2 * R + 17`` nodes.
 
     Args:
-        x: History.
+        x: History, a vector or matrix.
         window: Rows per window.
         epsilon: Added to the variance. See :data:`EPSILON`.
 
@@ -382,6 +424,7 @@ def rolling_std(x: Node, window: int, *, epsilon: float = EPSILON) -> Node:
 
     Raises:
         ValueError: If ``window`` is not a positive integer.
+        DimensionalityError: If ``x`` is not a vector or matrix.
         ShapeMismatchError: If ``window`` exceeds the number of rows.
     """
     return sqrt(guarded(rolling_var(x, window), epsilon))
@@ -391,10 +434,10 @@ def rolling_std(x: Node, window: int, *, epsilon: float = EPSILON) -> Node:
 def rolling_zscore(x: Node, window: int, *, epsilon: float = EPSILON) -> Node:
     """Measure how many standard deviations each row is from the mean of the window ending there.
 
-    ``3 * R + 15`` nodes.
+    ``2 * R + 21`` nodes.
 
     Args:
-        x: History.
+        x: History, a vector or matrix.
         window: Rows per window.
         epsilon: Added to the variance. See :data:`EPSILON`.
 
@@ -403,62 +446,47 @@ def rolling_zscore(x: Node, window: int, *, epsilon: float = EPSILON) -> Node:
 
     Raises:
         ValueError: If ``window`` is not a positive integer.
+        DimensionalityError: If ``x`` is not a vector or matrix.
         ShapeMismatchError: If ``window`` exceeds the number of rows.
     """
-    average = rolling_mean(x, window)
-    return (x[window - 1 :] - average) / rolling_std(x, window, epsilon=epsilon)
-
-
-def correlation_from_sums(
-    count: int, sx: Node, sy: Node, sxx: Node, syy: Node, sxy: Node, epsilon: float
-) -> Node:
-    """Turn sums over some observations into a correlation. 18 nodes.
-
-    Args:
-        count: Number of observations.
-        sx: Sum of the first variable.
-        sy: Sum of the second variable.
-        sxx: Sum of the first variable squared.
-        syy: Sum of the second variable squared.
-        sxy: Sum of the products.
-        epsilon: Added to the product of the variances. See :data:`EPSILON`.
-
-    Returns:
-        The correlation.
-    """
-    covariance = sxy * count - sx * sy
-    variances = (sxx * count - sx * sx) * (syy * count - sy * sy)
-    return covariance / sqrt(guarded(variances, epsilon))
+    _require_history("rolling_zscore", x, window)
+    x = _from_first_row(x)
+    average, variance = _window_moments(x, window)
+    return (x[window - 1 :] - average) / sqrt(guarded(variance, epsilon))
 
 
 @composite
 def rolling_corr(x: Node, y: Node, window: int, *, epsilon: float = EPSILON) -> Node:
-    """Correlate two histories over every window. ``5 * R + 21`` nodes.
+    """Correlate two histories over every window. ``5 * R + 41`` nodes.
 
     Args:
-        x: First history.
+        x: First history, a vector or matrix.
         y: Second history, of the same shape.
         window: Rows per window.
-        epsilon: Added to the product of the variances. See :data:`EPSILON`.
+        epsilon: Added to each variance. See :data:`EPSILON`.
 
     Returns:
-        A history with ``window - 1`` fewer rows.
+        A history with ``window - 1`` fewer rows. 0 where a window is constant.
 
     Raises:
         ValueError: If ``window`` is not a positive integer.
+        DimensionalityError: If ``x`` is not a vector or matrix.
         ShapeMismatchError: If the shapes differ, or ``window`` exceeds the number of rows.
     """
-    xy, xx, yy = x * y, x * x, y * y
-    sx, sy, sxx, syy, sxy = (rolling_sum(series, window) for series in (x, y, xx, yy, xy))
-    return correlation_from_sums(window, sx, sy, sxx, syy, sxy, epsilon)
+    _require_history("rolling_corr", x, window)
+    _require_history("rolling_corr", y, window)
+    x, y = _from_first_row(x), _from_first_row(y)
+    (mean_x, var_x), (mean_y, var_y) = _window_moments(x, window), _window_moments(y, window)
+    covariance = rolling_mean(x * y, window) - mean_x * mean_y
+    return covariance / (sqrt(guarded(var_x, epsilon)) * sqrt(guarded(var_y, epsilon)))
 
 
 @composite
 def rolling_beta(y: Node, x: Node, window: int, *, epsilon: float = EPSILON) -> Node:
-    """Regress one history on another over every window, and return the slope. ``5 * R + 17`` nodes.
+    """Regress one history on another over every window, and return the slope. ``4 * R + 28`` nodes.
 
     Args:
-        y: Dependent history, such as an asset's returns.
+        y: Dependent history, such as an asset's returns. A vector or matrix.
         x: Explaining history of the same shape, such as the market's returns.
         window: Rows per window.
         epsilon: Added to the variance of ``x``. See :data:`EPSILON`.
@@ -468,9 +496,15 @@ def rolling_beta(y: Node, x: Node, window: int, *, epsilon: float = EPSILON) -> 
 
     Raises:
         ValueError: If ``window`` is not a positive integer.
+        DimensionalityError: If ``x`` is not a vector or matrix.
         ShapeMismatchError: If the shapes differ, or ``window`` exceeds the number of rows.
     """
-    return rolling_cov(x, y, window) / guarded(rolling_var(x, window), epsilon)
+    _require_history("rolling_beta", y, window)
+    _require_history("rolling_beta", x, window)
+    y, x = _from_first_row(y), _from_first_row(x)
+    mean_x, var_x = _window_moments(x, window)
+    covariance = rolling_mean(x * y, window) - mean_x * rolling_mean(y, window)
+    return covariance / guarded(var_x, epsilon)
 
 
 def _rolling_extreme(x: Node, window: int, pick: Callable[[Node, Node], Node]) -> Node:
@@ -579,7 +613,8 @@ def fourier(x: Node) -> tuple[Node, Node]:
     """Take the discrete Fourier transform of each column, by its definition.
 
     This multiplies by a ``(rows, rows)`` matrix, so it suits histories of a few thousand
-    rows at most. ``5 * ceil(log2(rows)) + 100`` nodes.
+    rows at most; for ``float32``, 4096, beyond which the angles lose digits.
+    ``5 * ceil(log2(rows)) + 100`` nodes.
 
     Args:
         x: Matrix of shape ``(rows, columns)``.

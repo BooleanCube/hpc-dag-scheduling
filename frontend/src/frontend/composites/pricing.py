@@ -52,7 +52,7 @@ def black_scholes(
         kind: ``"call"`` or ``"put"``.
 
     Returns:
-        The prices, to within about 1e-7 of the spot price.
+        The prices, to within about 3e-7 of the spot price, or 3e-6 for ``float32``.
 
     Raises:
         ShapeMismatchError: If the shapes differ.
